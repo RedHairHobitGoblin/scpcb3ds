@@ -22,7 +22,6 @@ static struct {
 	float total;
 	int ulgrin, guard2, guardFar, balcony, classD[2];
 	int cellDoor, chamberDoor;
-	float doorWait;
 	int chanUlgrin, chanUlgrin2, chanGuard2, chanFar, chanPA, chanAmb;
 	int strays;
 	float strayTime;
@@ -86,47 +85,23 @@ static void idleAnim(Npc* n, float dt)
 	else npcAnimate(n, 210, 235, 0.1f, true, dt);
 }
 
-static int doorAcross(const World* w, const float pos[3], float fx, float fz, float reach)
-{
-	for (int d = 0; d < w->ndoors; d++) {
-		const Door* door = &w->doors[d];
-
-		if (d == I.chamberDoor || door->openstate >= 180 || door->room != w->introRoom) continue;
-		float c = cosf(door->angle * DEG2RAD), sn = sinf(door->angle * DEG2RAD);
-
-		float ax = pos[0] - door->x, az = pos[2] - door->z;
-		float bx = ax + fx * reach, bz = az + fz * reach;
-		float az0 = ax * sn + az * c, az1 = bx * sn + bz * c;
-		if ((az0 > 0) == (az1 > 0)) continue;
-		float t = az0 / (az0 - az1);
-		float hitx = (ax + (bx - ax) * t) * c - (az + (bz - az) * t) * sn;
-		if (fabsf(hitx) < (door->type == DOOR_BIG ? 1.2f : 0.7f)) return d;
-	}
-	return -1;
-}
-
 static bool walk(World* w, int idx, const float target[3], float dt)
 {
 	Npc* n = npcGet(idx);
 	if (!n || n->dead) return true;
 	n->currSpeed = n->type == NPC_GUARD ? 0.015f : 0.014f;
-	float before[3] = { n->pos[0], n->pos[1], n->pos[2] }, yaw = n->yaw;
 	bool arrived = npcWalkTo(w, n, target, n->currSpeed * 70.0f, dt);
-	float mx = n->pos[0] - before[0], mz = n->pos[2] - before[2], ml = sqrtf(mx * mx + mz * mz);
-	int d = ml > 1e-5f ? doorAcross(w, before, mx / ml, mz / ml, 0.9f) : -1;
-	if (d >= 0 && I.doorWait < 3.0f) {
-		I.doorWait += dt;
-		memcpy(n->pos, before, sizeof(before));
-		n->yaw = yaw;
+	int d = npcBlockedDoor();
+	if (d >= 0) {
 		Door* door = &w->doors[d];
-		if (!door->open) {
+		if (!door->open && d != I.chamberDoor) {
 			door->locked = false;
 			worldToggleDoor(w, d);
+			door->locked = true;
 		}
 		idleAnim(n, dt);
 		return false;
 	}
-	if (d < 0) I.doorWait = 0;
 	if (n->type == NPC_GUARD) npcAnimate(n, 1, 38, n->currSpeed * 40, true, dt);
 	else npcAnimate(n, 236, 260, n->currSpeed * 18, true, dt);
 	if (arrived) idleAnim(n, dt);
@@ -564,5 +539,5 @@ void introDebugFollow(World* w, IntroPlayer* p, char* out, int size)
 	p->pos[1] = u->pos[1] + 0.3f;
 	float l[3];
 	localOf(w, u->pos, l);
-	snprintf(out, size, "ulgrin %.0f,%.0f wait %.1f f%.0f", l[0], l[2], I.doorWait, u->frame);
+	snprintf(out, size, "ulgrin %.0f,%.0f f%.0f", l[0], l[2], u->frame);
 }

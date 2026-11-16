@@ -178,6 +178,8 @@ static NavGrid* navFor(const World* w, int room)
 
 static int doorPolicy(NpcType t) { return t == NPC_106 ? 2 : (t == NPC_096 ? 1 : 0); }
 
+static int s_blockedDoor = -1;
+
 static bool handleDoors(World* w, Npc* n, const float next[3])
 {
 	int policy = doorPolicy(n->type);
@@ -205,13 +207,18 @@ static bool handleDoors(World* w, Npc* n, const float next[3])
 				sfxPlay3D("door/dooropenfast", dp, 10.0f, 1.0f);
 			}
 		}
-		return d->openstate < 150.0f;
+		if (d->openstate >= 150.0f) return false;
+		s_blockedDoor = i;
+		return true;
 	}
 	return false;
 }
 
+int npcBlockedDoor(void) { return s_blockedDoor; }
+
 bool npcWalkTo(World* w, Npc* n, const float target[3], float speed, float dt)
 {
+	s_blockedDoor = -1;
 	if (distXZ(n->pos, target) < 0.3f && fabsf(n->pos[1] - target[1]) < 1.0f) return true;
 
 	float goal[3] = { target[0], target[1], target[2] };

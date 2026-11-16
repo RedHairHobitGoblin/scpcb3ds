@@ -68,6 +68,7 @@ void npcsDraw(const C3D_Mtx* view, int uLoc, C3D_Tex* white, const float cam[3],
 void npcAnimate(Npc* n, float start, float end, float speed, bool loop, float dt);
 
 bool npcWalkTo(World* w, Npc* n, const float target[3], float speed, float dt);
+int npcBlockedDoor(void);
 void npcFace(Npc* n, const float target[3], float rate, float dt);
 void npcSnapToFloor(const World* w, Npc* n);
 
