@@ -6,11 +6,10 @@
 
 #include "collide.h"
 
-#define PROBE_TOP 1.0f
 #define PROBE_DROP 4.0f
 #define STEP_HEIGHT 0.35f
 
-bool navBuild(NavGrid* g, const Room* room)
+bool navBuild(NavGrid* g, const Room* room, float top)
 {
 	memset(g, 0, sizeof(*g));
 	g->minX = room->minX;
@@ -28,7 +27,7 @@ bool navBuild(NavGrid* g, const Room* room)
 	for (int z = 0; z < g->h; z++)
 		for (int x = 0; x < g->w; x++) {
 			int i = z * g->w + x;
-			float p[3] = { g->minX + (x + 0.5f) * NAV_CELL, PROBE_TOP, g->minZ + (z + 0.5f) * NAV_CELL };
+			float p[3] = { g->minX + (x + 0.5f) * NAV_CELL, top, g->minZ + (z + 0.5f) * NAV_CELL };
 			float fy = roomRayDown(room, p, PROBE_DROP);
 			g->floorY[i] = isfinite(fy) ? fy : NAN;
 			if (!isfinite(fy)) continue;

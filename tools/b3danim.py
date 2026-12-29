@@ -132,6 +132,14 @@ def load_anim_b3d(path):
     return bones, mesh, vw, last_frame
 
 
+def pitch_up(bones, vw):
+    """Bakes a Blitz pitch of -90 into the skeleton with one extra root bone."""
+    root = Bone("pitch", -1, (0, 0, 0), (0.5 ** 0.5, 0.5 ** 0.5, 0, 0), (1, 1, 1))
+    for b in bones:
+        b.parent += 1
+    return [root] + bones, [([i + 1 for i in b], q) for b, q in vw]
+
+
 def bounds_bind(mesh):
     pts = [v[0] for v in mesh["verts"]]
     lo = [min(p[i] for p in pts) for i in range(3)]

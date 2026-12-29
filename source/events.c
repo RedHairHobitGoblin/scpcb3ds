@@ -9,12 +9,21 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "achv.h"
 #include "audio.h"
+#include "body.h"
+#include "cams.h"
+#include "console.h"
+#include "difficulty.h"
+#include "fx.h"
 #include "hud.h"
 #include "items.h"
+#include "lights.h"
 #include "npc.h"
 #include "npc173.h"
+#include "player.h"
 #include "scp294.h"
+#include "use.h"
 #include "wear.h"
 
 #define DEG2RAD ((float)M_PI / 180.0f)
@@ -34,7 +43,7 @@ struct Event {
 	float state5;
 	int pressed;
 	int chan, chan2;
-	int npc[4];
+	int npc[9];
 };
 
 typedef struct {
@@ -255,9 +264,60 @@ static const char* evTunnel106(World* w, Event* e, EvPlayer* p, float dt)
 	return NULL;
 }
 
+static float yawTo(const float from[3], const float to[3]);
+static bool checkpointLocked(const World* w, int room);
+static const char* defName(const Event* e);
+
+void eventsForgetNpc(int npc)
+{
+	for (int i = 0; i < s_nevents; i++)
+		for (int k = 0; k < 9; k++)
+			if (s_events[i].npc[k] == npc) s_events[i].npc[k] = -1;
+}
+
+static Npc* figure(Event* e, int k, NpcType type, const float pos[3], float yaw)
+{
+	Npc* n = npcGet(e->npc[k]);
+	if (n && n->type == type) return n;
+	e->npc[k] = npcSpawn(type, pos, yaw);
+	n = npcGet(e->npc[k]);
+	if (n) n->scripted = true;
+	return n;
+}
+
+static void checkpointBear(World* w, Event* e, EvPlayer* p, float dt)
+{
+	float o0[3];
+	if (e->state3 >= 5 || !eventsRoomObject(w, e->room, 0, o0)) return;
+	if (e->state3 == 0) {
+		e->state3 = rand() % 2 ? 1 : 5;
+		if (e->state3 == 5) return;
+		achvGive(ACHV_1048);
+	}
+	Npc* n = figure(e, 0, NPC_1048, o0, 0);
+	if (!n) return;
+	float yaw = yawTo(o0, p->pos);
+	if (e->state3 < 3) n->yaw = yaw;
+	float off = fabsf(remainderf(-*p->yaw - yaw - 180, 360));
+	if (e->state3 == 1) {
+		n->frame = 267;
+		if (off < 40) e->state3 = 2;
+	} else if (e->state3 == 2) {
+		npcAnimate(n, 267, 283, 0.3f, false, dt);
+		if (n->frame >= 283) e->state3 = 3;
+	} else if (e->state3 == 3) {
+		n->frame = fmaxf(267, n->frame - 0.2f * FRAMES(dt));
+		if (n->frame <= 267) e->state3 = 4;
+	} else if (off > 90) {
+		npcRemove(e->npc[0]);
+		e->npc[0] = -1;
+		e->state3 = 5;
+	}
+}
+
 static const char* evCheckpoint(World* w, Event* e, EvPlayer* p, float dt)
 {
-	(void)dt;
+	if (inRoom(w, e, p)) checkpointBear(w, e, p, dt);
 	if (inRoom(w, e, p) && e->state2 == 0) {
 		float local[3];
 		worldWorldToRoom(w, e->room, p->pos, local);
@@ -267,6 +327,11 @@ static const char* evCheckpoint(World* w, Event* e, EvPlayer* p, float dt)
 		}
 	}
 	int d0 = worldRoomDoor(w, e->room, 0), d1 = worldRoomDoor(w, e->room, 1);
+	if (roomDist(w, e, p) < 12) {
+		bool locked = checkpointLocked(w, e->room);
+		if (d0 >= 0) w->doors[d0].locked = locked;
+		if (d1 >= 0) w->doors[d1].locked = locked;
+	}
 	if (d0 >= 0) {
 		bool open = w->doors[d0].open;
 		if (open != (e->state != 0)) {
@@ -303,6 +368,7 @@ static const char* evButtghost(World* w, Event* e, EvPlayer* p, float dt)
 	if (!eventsRoomObject(w, e->room, 0, o)) return NULL;
 	if (distXZ(p->pos, o) < 1.8f) {
 		if (e->state == 0) {
+			achvGive(ACHV_789);
 			sfxPlay3D("scp/joke/789j", o, 10.0f, 1.0f);
 			e->state = 1;
 			e->removed = true;
@@ -368,6 +434,7 @@ static const char* evRoom2fan(World* w, Event* e, EvPlayer* p, float dt)
 		e->chan = -1;
 	}
 	e->state3 += (e->state2 * 5 - e->state3) * fminf(1.0f, FRAMES(dt) / 150.0f);
+	e->state4 = fmodf(e->state4 + e->state3 * FRAMES(dt), 360);
 	if (roomDist(w, e, p) < 16.0f) {
 		if (e->state < 0) {
 			e->state = irand(15, 30) * 70.0f;
@@ -407,6 +474,7 @@ static const char* evRoom2offices3(World* w, Event* e, EvPlayer* p, float dt)
 static bool s_contained106;
 bool eventsContained106(void) { return s_contained106; }
 
+static Room* useModel(Room* m, const char* path);
 #include "events_gates.inc"
 #include "events_914.inc"
 
@@ -451,7 +519,9 @@ static void sweepModels(float dt)
 	}
 }
 
-static bool s_remoteDoorOn;
+static bool s_remoteDoorOn = true;
+static float s_coffinDistance = 100;
+float eventsCoffinDistance(void) { return s_coffinDistance; }
 #include "events_hcz.inc"
 #include "events_hcz2.inc"
 #include "events_hcz3.inc"
@@ -594,7 +664,7 @@ static void createEvent(const World* w, const char* name, const char* roomname, 
 		e->def = def;
 		e->room = r;
 		e->chan = e->chan2 = -1;
-		for (int k = 0; k < 4; k++) e->npc[k] = -1;
+		for (int k = 0; k < 9; k++) e->npc[k] = -1;
 		if (prob == 0.0f) return;
 	}
 }
@@ -608,6 +678,9 @@ void eventsInit(World* w)
 	s_914Event = NULL;
 	s_gateaDoor = -1;
 	s_ending = NULL;
+	s_ground = s_wallExtra[0] = s_wallExtra[1] = -1;
+	s_armRoll = 180;
+	w->outdoors = false;
 	s_nukeOn = false;
 	s_contained106 = false;
 	s_soundTransmission = false;
@@ -618,7 +691,9 @@ void eventsInit(World* w)
 	memset(s_1499Back, 0, sizeof(s_1499Back));
 	s_inForest = false;
 	leversInit(w);
-	const float aggressive = 0.0f;
+	const float aggressive = g_difficulty.aggressive;
+	bool victimFirst = rand() % 2;
+	int roar = rand() % 5;
 	createEvent(w, "173", "173", 0, 0);
 	createEvent(w, "alarm", "start", 0, 0);
 	createEvent(w, "pocketdimension", "pocketdimension", 0, 0);
@@ -650,22 +725,19 @@ void eventsInit(World* w)
 	createEvent(w, "room3servers", "room3servers2", 0, 0);
 	createEvent(w, "room3tunnel", "room3tunnel", 0, 0.08f);
 	createEvent(w, "room4", "room4", 0, 0);
-	createEvent(w, "682roar", "tunnel", irand(0, 2), 0);
-	createEvent(w, "682roar", "room3pit", irand(0, 2), 0);
-	createEvent(w, "682roar", "room2z3", 0, 0);
+	if (roar < 2) createEvent(w, "682roar", "tunnel", irand(0, 2), 0);
+	else if (roar == 2) createEvent(w, "682roar", "room3pit", irand(0, 2), 0);
+	else if (roar == 3) createEvent(w, "682roar", "room2z3", 0, 0);
 	createEvent(w, "testroom173", "room2testroom2", 0, 1.0f);
 	createEvent(w, "room2tesla", "room2tesla", 0, 0.9f);
 	createEvent(w, "room2nuke", "room2nuke", 0, 0);
-	createEvent(w, "coffin106", "coffin", 0, 0);
-	createEvent(w, "coffin", "coffin", 0, 0);
+	createEvent(w, rand() % 5 ? "coffin106" : "coffin", "coffin", 0, 0);
 	createEvent(w, "checkpoint", "checkpoint1", 0, 1.0f);
 	createEvent(w, "checkpoint", "checkpoint2", 0, 1.0f);
 	createEvent(w, "room3door", "room3", 0, 0.1f);
 	createEvent(w, "room3door", "room3tunnel", 0, 0.1f);
-	createEvent(w, "106victim", "room3", irand(1, 2), 0);
-	createEvent(w, "106sinkhole", "room3_2", irand(2, 3), 0);
-	createEvent(w, "106victim", "room3_2", irand(1, 2), 0);
-	createEvent(w, "106sinkhole", "room3", irand(2, 3), 0);
+	createEvent(w, "106victim", victimFirst ? "room3" : "room3_2", irand(1, 2), 0);
+	createEvent(w, "106sinkhole", victimFirst ? "room3_2" : "room3", irand(2, 3), 0);
 	createEvent(w, "106sinkhole", "room4", irand(1, 2), 0);
 	createEvent(w, "room079", "room079", 0, 0);
 	createEvent(w, "room049", "room049", 0, 0);
@@ -734,6 +806,7 @@ const char* eventsUpdate(World* w, EvPlayer* p, float dt)
 	leversUpdate(p);
 	gateDoors(w, p);
 	s_useEvent = NULL;
+	s_coffinDistance = 100;
 	for (int i = 0; i < s_nevents; i++) {
 		Event* e = &s_events[i];
 		if (e->removed) continue;
@@ -744,6 +817,8 @@ const char* eventsUpdate(World* w, EvPlayer* p, float dt)
 	}
 	return death;
 }
+
+bool eventsRemoteDoorOn(void) { return s_remoteDoorOn; }
 
 int eventsCount(void) { return NDEFS; }
 
@@ -771,6 +846,8 @@ bool eventsInteract(World* w, EvPlayer* p)
 	(void)p;
 	return interact914(w) || leversInteract() || useInteract();
 }
+
+int eventsArrow(void) { return s_914Hover ? 2 : s_leverHover < 0 ? 0 : s_levers[s_leverHover].pitch > 0 ? 1 : 3; }
 
 bool eventsHover(void) { return s_914Hover != 0 || s_leverHover >= 0 || s_useEvent != NULL; }
 
@@ -820,7 +897,7 @@ bool eventsRestore(FILE* f)
 	if ((int)fread(s_events, sizeof(Event), s_nevents, f) != s_nevents) return false;
 	for (int i = 0; i < s_nevents; i++) {
 		s_events[i].chan = s_events[i].chan2 = -1;
-		for (int k = 0; k < 4; k++) s_events[i].npc[k] = -1;
+		for (int k = 0; k < 9; k++) s_events[i].npc[k] = -1;
 	}
 	fread(&s_914Setting, sizeof(s_914Setting), 1, f);
 	fread(&s_nukeOn, sizeof(s_nukeOn), 1, f);
@@ -840,6 +917,111 @@ bool eventsRestore(FILE* f)
 	s_914Room = -1;
 	return true;
 }
+
+static Event* eventHere(const World* w, const float pos[3])
+{
+	int room = worldRoomIndexAt(w, pos);
+	for (int i = 0; i < s_nevents; i++)
+		if (s_events[i].room == room && !s_events[i].removed) return &s_events[i];
+	return NULL;
+}
+
+const char* eventsMusic(const World* w, const float pos[3])
+{
+	const char* outside = forestMusic();
+	if (outside) return outside;
+	const char* room = worldRoomAt(w, pos);
+	const Event* e = eventHere(w, pos);
+	int r = worldRoomIndexAt(w, pos);
+	float y = r < 0 ? 0 : (pos[1] - w->map.rooms[r].y) / RSC;
+	if (!strcmp(room, "coffin")) return "";
+	if (worldAreaAt(w, pos) >= 0) return "music/room3storage";
+	if (!strcmp(room, "room3storage") && y < -4600) return "music/room3storage";
+	if (!strcmp(room, "room049") && y < -2848) return e && e->state >= 70 && e->state4 ? "music/room049" : "music/savemefrom";
+	if (!strcmp(room, "room079")) return "music/079";
+	if (!strcmp(room, "gatea")) return "music/gatea";
+	if (!e) return NULL;
+	const char* name = defName(e);
+	if (!strcmp(name, "room106")) return e->state == 2 ? "music/106" : "";
+	if (!strcmp(name, "tunnel106") && e->state == 2) return "music/106";
+	if (!strcmp(name, "room205") && e->state > 0) return "music/205";
+	if (!strcmp(name, "914") && e->state2 == 1) return "music/914";
+	if (!strcmp(name, "room2sl") && e->state2 > 0 && npcFind(NPC_049)) return "music/049chase";
+	if (!strcmp(name, "exit1") && y > 1040) {
+		Npc* heli = npcGet(e->npc[0]);
+		if (e->state >= 75 * 70) return "";
+		return e->state < 2 && !(heli && heli->state == 2) ? "music/gateb1" : "music/gateb2";
+	}
+	return NULL;
+}
+
+bool eventsInForest(void) { return s_inForest; }
+
+bool eventsTurnPlayer(void)
+{
+	for (int i = 0; i < s_nevents; i++) {
+		if (s_events[i].removed || strcmp(defName(&s_events[i]), "room049")) continue;
+		s_events[i].state = -1;
+		return true;
+	}
+	return false;
+}
+
+void eventsConsoleStatus(const World* w, const float pos[3])
+{
+	const Event* e = eventHere(w, pos);
+	if (e) consolePrint("Room event: %s  %.1f / %.1f / %.1f", defName(e), e->state, e->state2, e->state3);
+}
+
+void eventsConsoleState(const World* w, const float pos[3], const char* args)
+{
+	Event* e = eventHere(w, pos);
+	char part[3][12];
+	if (sscanf(args, "%11s %11s %11s", part[0], part[1], part[2]) != 3) {
+		consolePrint("Too few parameters. This command requires 3.");
+		return;
+	}
+	if (!e) {
+		consolePrint("The current room doesn't has any event applied.");
+		return;
+	}
+	float* state[3] = { &e->state, &e->state2, &e->state3 };
+	for (int i = 0; i < 3; i++)
+		if (strcmp(part[i], "keep")) *state[i] = strtof(part[i], NULL);
+	consolePrint("Changed event states to: %.1f|%.1f|%.1f", e->state, e->state2, e->state3);
+}
+
+void eventsConsoleWarhead(void)
+{
+	for (int i = 0; i < s_nevents; i++)
+		if (!strcmp(defName(&s_events[i]), "room2nuke")) {
+			Lever* l = lever(s_events[i].room, 0);
+			s_nukeOn = !s_nukeOn;
+			if (l) l->pitch = s_nukeOn ? fabsf(l->pitch) : -fabsf(l->pitch);
+			return;
+		}
+}
+
+void eventsConsoleExits(World* w, char gate)
+{
+	s_gatesOpened = s_remoteDoorOn = true;
+	for (int r = 0; r < w->map.nrooms; r++) {
+		const char* name = roomName(w, r);
+		int d = -1;
+		if (gate != 'b' && !strcmp(name, "gateaentrance")) d = worldRoomDoor(w, r, 1);
+		if (gate != 'a' && !strcmp(name, "exit1")) d = worldRoomDoor(w, r, 4);
+		if (d >= 0 && !w->doors[d].open) worldToggleDoor(w, d);
+	}
+}
+
+void eventsSetEnding(const char* name)
+{
+	static const char* all[] = { "A1", "A2", "B1", "B2", "B3" };
+	for (int i = 0; i < 5; i++)
+		if (!strcasecmp(name, all[i])) s_ending = all[i];
+}
+
+void eventsContain106(bool on) { s_contained106 = on; }
 
 void eventsDebugInfo(const World* w, const float pos[3], char* out, int size)
 {

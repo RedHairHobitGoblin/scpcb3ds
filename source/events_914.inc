@@ -1,6 +1,7 @@
 static const char* s_914Settings[5] = { "rough", "coarse", "1:1", "fine", "very fine" };
 static int s_914Setting = 2;
 
+static float s_914Knob, s_914Key;
 static int s_914Hover;
 static int s_914Room = -1;
 static Event* s_914Event;
@@ -44,6 +45,14 @@ static const char* ev914(World* w, Event* e, EvPlayer* p, float dt)
 	}
 	s_914Room = e->room;
 	s_914Event = e;
+	int entry = worldRoomDoor(w, e->room, 2);
+	if (entry >= 0 && w->doors[entry].open) {
+		achvGive(ACHV_914);
+		e->state2 = 1;
+	}
+	s_914Knob += ((2 - s_914Setting) * 45 - s_914Knob) * fminf(1, FRAMES(dt) / 20);
+	if (e->state > 0 && e->state <= 6 * 70) s_914Key = 180;
+	else s_914Key -= s_914Key * fminf(1, FRAMES(dt) / 10);
 	s_914Hover = 0;
 	if (e->state == 0) {
 		float ak = aimAt(p, knob, 1.0f), ay = aimAt(p, key, 1.0f);
@@ -80,8 +89,10 @@ static const char* ev914(World* w, Event* e, EvPlayer* p, float dt)
 	if (e->state > 12 * 70) {
 		for (int i = 0; i < g_items.nitems; i++) {
 			WorldItem* it = &g_items.items[i];
-			if (it->active && distXZ(it->pos, intake) < 180 * RSC && fabsf(it->pos[1] - intake[1]) < 2.0f)
+			if (it->active && distXZ(it->pos, intake) < 180 * RSC && fabsf(it->pos[1] - intake[1]) < 2.0f) {
 				items914(i, setting, output);
+				g_hud.refined++;
+			}
 		}
 		if (distXZ(p->pos, intake) < 160 * RSC) {
 			if (!strcmp(setting, "coarse")) {

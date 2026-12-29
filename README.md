@@ -5,45 +5,25 @@ rewritten in C on citro3d, with toned-down visuals for the hardware.
 
 ## Status
 
-**Working**
+The whole game is in: every room, item, creature and room event of the original, from the intro to
+both gates and their endings. [PORT_STATUS.md](PORT_STATUS.md) lists what has been seen working in an
+emulator and what is only coded so far.
 
-- **Title screen** with the original menu art (logo, tagline and SCP-173) and menu music.
-- **Map generation:** a port of `CreateMap()`, covering the three zones, checkpoints, fixed SCP
-  rooms and random rooms weighted by `rooms.ini`. The RNG differs from the PC game, so seeds
-  don't reproduce PC maps.
-- **Rooms:** all 96, with textures, lightmaps and their props, streamed in around the player.
-- **Doors:** doors between rooms plus 131 in-room doors from `FillRoom`. Includes standard,
-  heavy and big containment doors, keycard slots (levels 1-5 and Omni), hand scanners, keypads
-  (touch screen) and locked doors, with the original messages and sounds.
-- **Items:** 131 item templates and 117 placed items with their models. A 10-slot inventory on
-  the touch screen with the original icons, a document viewer, keycards, first aid kits and
-  eyedrops. The S-NAV unlocks the map.
-- **Player:** blinking on the original timer (hold R to keep your eyes shut), stamina and
-  sprinting, crouching, footsteps, and death and retry.
-- **SCP-173:** moves only when unobserved, fast as in the original, through the room grid. It
-  opens unlocked doors, drags stone, rattles, plays horror stings, and snaps your neck with the
-  original death messages.
-- **Intro:** wake up in the Class-D cell, Agent Ulgrin's escort with the original voice lines,
-  Dr. Franklin's PA announcements, the breach and blackout in SCP-173's chamber, then on into
-  the facility's start room. SKIP INTRO on the title screen goes straight to the facility.
-- **SCP-106:** waits for a few minutes, then rises through the floor, stalks you, teleports
-  behind you, and sinks away again.
-- **SCP-096:** sits crying in a heavy containment room. Look at its face and it gets up, rages,
-  then hunts you down at full speed, forcing doors open, with its scream and chase music.
-- **SCP-049:** wakes in its room in heavy containment, says its "spotted" and "searching" lines,
-  opens doors and follows you.
-- **Animated NPCs:** skeletal animation (B3D bones and keyframes, skinned on the CPU) for 106,
-  049, 096, guards and Class-D, with room nav grids for walking.
-- **Audio:** zone music, zone ambience, and 3D-positioned door, step, item and SCP-173 sounds.
-  All 893 original sounds are converted.
+- **Facility:** the original map generator with seeds, all 96 rooms, streamed in around the player,
+  with elevators, levers, security cameras, monitors, decals, smoke and room ambience.
+- **Places:** the intro, the pocket dimension, SCP-860's forest, the maintenance tunnels,
+  dimension 1499, Gate A and Gate B.
+- **Creatures:** 173, 106, 096, 049 and its zombies, 939, 966, 066, 372, 513-1, 035, 1048, 1048-A,
+  860-2, the 1499 people, the SCP-008 surgeon, guards, Nine-Tailed Fox and their helicopters.
+- **Items:** all of them, with the original effects, messages, batteries, SCP-914 recipes, SCP-294
+  drinks and SCP-1025 diseases.
+- **Game:** Safe, Euclid, Keter and Custom difficulty, named saves, 37 achievements, options,
+  credits and the original console.
 
-**Not yet**
+**Different from the PC game**
 
-The pocket dimension (SCP-106 kills you instead of taking you there), MTF and the other NPCs
-(939, 966, 860-2, 008-1 and others), the scripted room events (`UpdateEvents.bb`) except the
-intro, most item effects (gas mask, radio, 714, 500 and
-others), saving and loading, options, endings, and the overlap check for large rooms. SCP-173
-ignores room geometry and in-room doors while nobody is watching.
+- Some map seeds give another map than on PC.
+- Saves from v1.2 and older don't load in v1.3.
 
 **Visual cuts:** textures are 128 px (256 px for lightmaps), there's no dynamic lighting or bump
 mapping, and black fog limits the view to about 6 m.
@@ -61,7 +41,7 @@ make                        # from the devkitPro MSYS2 shell; make DEBUG=1 adds 
 ```
 
 Run `scpcb3ds.3dsx` in Azahar, or on hardware through the Homebrew Launcher. Sound on hardware
-needs the dumped DSP firmware at `sdmc:/3ds/dspfirm.cdc`. The build is about 175 MB and
+needs the dumped DSP firmware at `sdmc:/3ds/dspfirm.cdc`. The build is about 285 MB and
 targets the New 3DS.
 
 ## Controls
@@ -75,7 +55,7 @@ targets the New 3DS.
 | X or R | Blink (hold to keep your eyes closed) |
 | Y or D-Pad Up | Sprint |
 | B or D-Pad Down | Crouch |
-| Touch screen | Inventory: tap an item to hold it, then USE or DROP. Keypads, documents, S-NAV map |
+| Touch screen | Inventory: tap an item to hold it, tap it twice to use it, drag it to combine. Keypads, documents, S-NAV map |
 | START | Pause menu |
 
 To use a keycard, tap it in the inventory to hold it, then press A at the door's slot.

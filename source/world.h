@@ -9,13 +9,16 @@
 #define MAX_DOORS 1200
 #define MAX_FILL 400
 
-enum { DOOR_NORMAL = 0, DOOR_BIG = 1, DOOR_HEAVY = 2 };
+enum { DOOR_NORMAL = 0, DOOR_BIG = 1, DOOR_HEAVY = 2, DOOR_ELEVATOR = 3 };
 
 typedef struct {
 	char room[32];
+	int variant;
 	float x, y, z;
-	int angle, open, big, keycard, locked, noButtons, roomDoor;
+	int angle, open, big, keycard, locked, roomDoor, autoClose, linked, timer;
 	char code[8];
+	bool hasButton[2];
+	float button[2][4];
 } FillDoor;
 
 typedef struct {
@@ -32,10 +35,17 @@ typedef struct {
 	bool locked;
 	char code[8];
 	bool open;
-	bool noButtons;
-	bool elevator;
+	bool hasButton[2];
+	bool autoClose;
+	bool fast;
 	bool pressed;
+	bool mtfClose;
+	int8_t elevator;
+	int8_t pressedButton;
+	int16_t linked;
+	float timer, timerstate;
 	float openstate;
+	float button[2][4];
 	int room;
 	int roomDoor;
 } Door;
@@ -72,6 +82,8 @@ typedef struct {
 	int nfill;
 	FillDoor fill[MAX_FILL];
 	uint32_t seed;
+	int accessCode;
+	uint8_t found[MAX_MAP_ROOMS];
 	int introRoom;
 	bool introActive;
 	bool isolated;
@@ -83,6 +95,7 @@ typedef struct {
 	TunnelCell tunnel[MAX_TUNNEL_CELLS];
 	uint32_t fogColor;
 	float fogNear, fogFar;
+	bool outdoors;
 } World;
 
 bool worldLoadTemplates(World* w);
@@ -93,9 +106,13 @@ void worldGenerate(World* w, uint32_t seed, bool intro);
 void worldSpawnPoint(const World* w, float pos[3], float* yaw);
 
 void worldStream(World* w, const float pos[3]);
-void worldUpdateDoors(World* w, float dt);
+void worldUpdateDoors(World* w, const float player[3], bool remoteOn, bool ring714, float dt);
+int worldRoomVariant(const World* w, int room);
+bool worldFloorMetal(const World* w, const float pos[3]);
+void worldDoorNoButtons(Door* d);
+void worldSetDoor(World* w, int door, bool open, bool sound);
 
-int worldUsableDoor(const World* w, const float pos[3], float yaw);
+int worldUsableDoor(World* w, const float pos[3], float yaw);
 
 const char* worldUseDoor(World* w, int door, const char* heldTempname, bool* consumedSelection);
 
@@ -124,6 +141,8 @@ int worldAddRoomDoor(World* w, int room, const float local[3], int angle, int ty
 int worldAddExtra(World* w, Room* model, float x, float y, float z, float yawDeg, bool collide);
 
 int worldAreaAt(const World* w, const float pos[3]);
+const char* worldTrigger(const World* w, const float pos[3]);
+void worldDrawModelRot(Room* model, const float pos[3], float yaw, float pitch, float roll, float scale, const C3D_Mtx* view, int uLoc, C3D_Tex* white);
 static inline bool worldInTunnels(const World* w, const float pos[3]) { return worldAreaAt(w, pos) >= 0; }
 
 int worldBeginArea(World* w, int room);
@@ -140,6 +159,7 @@ bool worldNextCell(const World* w, int sx, int sy, int tx, int ty, int doorPolic
 bool worldDoorOpenable(const Door* d);
 
 int worldRoomDoor(const World* w, int room, int k);
+bool worldRoomPoint(const World* w, const char* room, float x, float y, float z, float out[3]);
 
 void worldWorldToRoom(const World* w, int room, const float world[3], float out[3]);
 void worldCell(const float pos[3], int* gx, int* gy);

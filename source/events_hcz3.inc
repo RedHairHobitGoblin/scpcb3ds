@@ -1,6 +1,5 @@
 static const char* defName(const Event* e);
 
-static bool s_remoteDoorOn = true;
 static bool s_gatesOpened;
 
 static void keepShut(World* w, int d, const EvPlayer* p)
@@ -79,6 +78,7 @@ static const char* evRoom079(World* w, Event* e, EvPlayer* p, float dt)
 				e->state = 2;
 			} else if (e->state == 2) {
 				if (dist3(o0, p->pos) < 3.0f) {
+					achvGive(ACHV_079);
 					e->state = 3;
 					e->state2 = 1;
 					sfxStop(e->chan);
@@ -115,6 +115,7 @@ static const char* evRoom012(World* w, Event* e, EvPlayer* p, float dt)
 	float dp[3] = { door->x, door->y, door->z };
 	if (e->state == 0) {
 		if (dist3(p->pos, dp) < 2.5f && s_remoteDoorOn) {
+			achvGive(ACHV_012);
 			sfxPlay("horror/horror7", 1.0f);
 			playAt("interact/leverflip", dp, 6.0f);
 			e->state = 1;
@@ -239,6 +240,7 @@ static const char* evRoom035(World* w, Event* e, EvPlayer* p, float dt)
 	if (e->state > 0) {
 		if (e->state == 1) {
 			if (dist3(p->pos, o3) < 1.2f && inView(p, h->pos)) {
+				achvGive(ACHV_035);
 				sfxPlay("scp/035/getup", 1.0f);
 				e->state = 1.5f;
 			}
@@ -248,6 +250,11 @@ static const char* evRoom035(World* w, Event* e, EvPlayer* p, float dt)
 		leverLock(e->room, 0, e->state2 == 20);
 		if (!leverOn(e->room, 0)) {
 			bool gas = leverOn(e->room, 1);
+			for (int i = 0; i < 2; i++) {
+				float l[3] = { -272 * RSC, 424 * RSC, (i * 512 - 624) * RSC }, jet[3];
+				worldRoomToWorld(w, e->room, l, jet);
+				fxGasSet(jet, GAS_035, gas);
+			}
 			if (gas || (e->state3 > 25 * 70 && e->state3 < 50 * 70)) {
 				if (e->state3 > -30 * 70) {
 					float prev = fabsf(e->state3);
@@ -410,7 +417,10 @@ static const char* evRoom035(World* w, Event* e, EvPlayer* p, float dt)
 
 static const char* evCoffin(World* w, Event* e, EvPlayer* p, float dt)
 {
+	int zone = worldRoomIndexAt(w, p->pos);
+	if (zone >= 0 && w->map.rooms[zone].zone > 1) camsBroadcast895(leverOn(e->room, 0));
 	if (!inRoom(w, e, p)) return NULL;
+	camsBroadcast895(leverOn(e->room, 0));
 	float o1[3];
 	if (!eventsRoomObject(w, e->room, 1, o1)) {
 		e->removed = true;
@@ -418,9 +428,11 @@ static const char* evCoffin(World* w, Event* e, EvPlayer* p, float dt)
 	}
 	float ry = w->map.rooms[e->room].y, pit = ry - 1531 * RSC;
 	float d = dist3(p->pos, o1);
+	s_coffinDistance = d;
 	Npc* g = npcGet(e->npc[0]);
 	if (g && g->type != NPC_GUARD) g = NULL;
 	if (d < 1.5f) {
+		achvGive(ACHV_895);
 		Npc* o = npcFind(NPC_106);
 		if (!s_contained106 && !strcmp(defName(e), "coffin106") && e->state2 == 0 && o && o->hidden && !o->scripted) {
 			o->pos[0] = o1[0];
@@ -475,7 +487,7 @@ static const char* evCoffin(World* w, Event* e, EvPlayer* p, float dt)
 		}
 	}
 
-	if (g_wear.nvg && g_wear.nvgBattery > 0 && d < 4.0f && !g_wear.ring714) {
+	if (g_wear.nvg && !g_use.nvgDead && d < 4.0f && !g_wear.ring714) {
 		float wantYaw = atan2f(o1[0] - p->pos[0], -(o1[2] - p->pos[2])) / DEG2RAD;
 		float dyaw = wantYaw - *p->yaw;
 		while (dyaw > 180) dyaw -= 360;

@@ -90,6 +90,26 @@ static SkinKey* readKeys(Rd* r, int n, int comps)
 
 static void bindLocal(const SkinBone* b, float m[12]) { matTRS(m, b->pos, b->rot, b->scale); }
 
+static void lightVerts(SkinModel* m)
+{
+	float (*nrm)[3] = calloc(m->nverts, sizeof(*nrm));
+	if (!nrm) return;
+	for (int s = 0; s < m->nsurf; s++)
+		for (uint32_t t = 0; m->idx[s] && t + 2 < m->nidx[s]; t += 3) {
+			const uint16_t* v = m->idx[s] + t;
+			if (v[0] >= m->nverts || v[1] >= m->nverts || v[2] >= m->nverts) continue;
+			const float *a = m->verts[v[0]].pos, *b = m->verts[v[1]].pos, *c = m->verts[v[2]].pos;
+			float e[3] = { b[0] - a[0], b[1] - a[1], b[2] - a[2] }, g[3] = { c[0] - a[0], c[1] - a[1], c[2] - a[2] };
+			float n[3] = { e[1] * g[2] - e[2] * g[1], e[2] * g[0] - e[0] * g[2], e[0] * g[1] - e[1] * g[0] };
+			for (int k = 0; k < 9; k++) nrm[v[k / 3]][k % 3] += n[k % 3];
+		}
+	for (int i = 0; i < m->nverts; i++) {
+		float len = sqrtf(nrm[i][0] * nrm[i][0] + nrm[i][1] * nrm[i][1] + nrm[i][2] * nrm[i][2]);
+		m->verts[i].light = 110 + (len > 0 ? 45 * nrm[i][1] / len : 0);
+	}
+	free(nrm);
+}
+
 bool skinLoad(SkinModel* m, const char* name)
 {
 	memset(m, 0, sizeof(*m));
@@ -102,7 +122,7 @@ bool skinLoad(SkinModel* m, const char* name)
 		while (fgets(line, sizeof(line), f))
 			if (sscanf(line, "%31s %f %f", key, &sc, &lo) == 3 && strcmp(key, name) == 0) {
 				m->scale = sc;
-				m->floorY = lo;
+				m->rise = lo;
 			}
 		fclose(f);
 	}
@@ -205,6 +225,7 @@ bool skinLoad(SkinModel* m, const char* name)
 		if (m->idx[s]) GSPGPU_FlushDataCache(m->idx[s], 2 * m->nidx[s]);
 	}
 	free(data);
+	lightVerts(m);
 	m->ok = !r.bad;
 	return m->ok;
 }
@@ -262,8 +283,19 @@ bool skinInstanceInit(SkinInstance* inst, const SkinModel* m)
 	return true;
 }
 
+void skinSetTexture(SkinInstance* inst, const char* key)
+{
+	if (!inst->model || inst->room.ntex > 8) return;
+	if (inst->look[0]) roomReleaseTexture(inst->look[0]);
+	C3D_Tex* t = inst->look[0] = roomAcquireTexture(key, false);
+	if (!t) return;
+	for (int i = 1; i < 8; i++) inst->look[i] = t;
+	inst->room.tex = inst->look;
+}
+
 void skinInstanceFree(SkinInstance* inst)
 {
+	if (inst->look[0]) roomReleaseTexture(inst->look[0]);
 	if (inst->bufs[0]) linearFree(inst->bufs[0]);
 	if (inst->bufs[1]) linearFree(inst->bufs[1]);
 	free(inst->room.surf);
@@ -310,12 +342,28 @@ static void sample(const SkinKey* k, int n, float frame, int comps, const float*
 	}
 }
 
+static void turnBone(float m[12], float yaw, float pitch)
+{
+	float sy = sinf(yaw * (float)M_PI / 180), cy = cosf(yaw * (float)M_PI / 180);
+	float sp = sinf(pitch * (float)M_PI / 180), cp = cosf(pitch * (float)M_PI / 180);
+	float r[12] = { cy, -sy * sp, -sy * cp, 0, 0, cp, -sp, 0, sy, cy * sp, cy * cp, 0 };
+	float at[3] = { m[3], m[7], m[11] };
+	m[3] = m[7] = m[11] = 0;
+	matMul(m, r, m);
+	for (int i = 0; i < 3; i++) m[i * 4 + 3] = at[i];
+}
+
 void skinPose(SkinInstance* inst, float frame)
 {
 	const SkinModel* m = inst->model;
 	if (!m || !inst->buf) return;
-	if (inst->posed && fabsf(frame - inst->lastFrame) < 0.01f) return;
+	bool turned = inst->turn != inst->lastTurn ||
+	              (inst->turn && fabsf(inst->turnYaw - inst->lastYaw) + fabsf(inst->turnPitch - inst->lastPitch) > 0.1f);
+	if (inst->posed && !turned && fabsf(frame - inst->lastFrame) < 0.01f) return;
 	inst->posed = true;
+	inst->lastTurn = inst->turn;
+	inst->lastYaw = inst->turnYaw;
+	inst->lastPitch = inst->turnPitch;
 	inst->lastFrame = frame;
 
 	inst->buf = inst->buf == inst->bufs[0] ? inst->bufs[1] : inst->bufs[0];
@@ -332,10 +380,11 @@ void skinPose(SkinInstance* inst, float frame)
 		matTRS(loc, p, q, s);
 		if (b->parent >= 0 && b->parent < i) matMul(world[i], world[b->parent], loc);
 		else memcpy(world[i], loc, sizeof(loc));
+		if (i && i == inst->turn) turnBone(world[i], inst->turnYaw, inst->turnPitch);
 		matMul(skinMat[i], world[i], b->invBind);
 	}
 
-	const float sc = m->scale, yo = -m->floorY * sc;
+	const float sc = m->scale, yo = m->rise;
 	for (int i = 0; i < m->nverts; i++) {
 		const SkinVert* v = &m->verts[i];
 		float acc[3] = { 0, 0, 0 };
@@ -354,7 +403,7 @@ void skinPose(SkinInstance* inst, float frame)
 		o->uv0[0] = v->uv[0];
 		o->uv0[1] = v->uv[1];
 		o->uv1[0] = o->uv1[1] = 0;
-		o->color[0] = o->color[1] = o->color[2] = 150;
+		o->color[0] = o->color[1] = o->color[2] = v->light;
 		o->color[3] = 255;
 	}
 	GSPGPU_FlushDataCache(inst->buf, sizeof(RoomVertex) * m->nverts);

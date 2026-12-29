@@ -43,6 +43,23 @@ void pdReset(World* w)
 	worldClearExtras(w);
 }
 const char* pdMusic(void) { return S.active ? S.music : NULL; }
+bool pdInTrench(void) { return S.active && S.inTrench; }
+
+const char* pdFace(float blinkTimer)
+{
+	static bool shown;
+	bool kneel = S.eyesTime >= 1000;
+	if (!S.active || blinkTimer >= -3 || blinkTimer <= -10) {
+		shown = false;
+		return NULL;
+	}
+	if (!shown && blinkTimer > -5 && (kneel || (S.t > 600 && rand() % 30 == 0))) {
+		shown = true;
+		sfxPlay(kneel ? "room/pocketdimension/screech" : "character/d9341/blooddrip0", 1.0f);
+	}
+	return !shown ? NULL : kneel ? "kneel" : "106face";
+}
+float pdSway(void) { return S.inTrench ? 0.0f : 1.0f; }
 
 void pdLoad(void)
 {
@@ -63,6 +80,13 @@ static void P(float bx, float by, float bz, float out[3])
 }
 
 static void throne(float dx, float dy, float dz, float out[3]) { P(dx, dy, 32.0f + dz, out); }
+
+void pdDebugThrone(float pos[3])
+{
+	if (!S.active) return;
+	S.stage = PD_THRONE;
+	throne(0, 1400 * RS, -1300 * RS, pos);
+}
 
 static void teleport(PdPlayer* p, const float to[3])
 {
@@ -270,7 +294,6 @@ static const char* pillarRoom(World* w, PdPlayer* p, float dt)
 		S.eyesTime += FRAMES(dt) / 1000.0f;
 		if (S.eyesTime > 1.0f && S.eyesTime < 1000.0f) {
 			sfxPlay("room/pocketdimension/kneel", 1.0f);
-			sfxPlay("room/pocketdimension/screech", 1.0f);
 			S.eyesTime = 1000.0f;
 		}
 		float want = atan2f(eyes[0] - p->eye[0], -(eyes[2] - p->eye[2])) / DEG2RAD;
@@ -412,9 +435,9 @@ const char* pdUpdate(World* w, PdPlayer* p, float dt)
 		}
 	}
 
-	if (n && !n->hidden && distXZ(n->pos, p->pos) < 0.3f) {
+	if (n && n->scripted && !n->hidden && distXZ(n->pos, p->pos) < 0.3f) {
 		n->scripted = false;
-		n->state = 3;
+		n->state = 2;
 		n->frame = 105;
 	}
 	if (S.t > 0 && !sfxPlaying(S.chanVoices) && rand() % 900 == 0)

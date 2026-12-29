@@ -14,7 +14,7 @@ typedef struct {
 	bool built;
 } NavGrid;
 
-bool navBuild(NavGrid* g, const Room* room);
+bool navBuild(NavGrid* g, const Room* room, float top);
 void navFree(NavGrid* g);
 
 int navPath(const NavGrid* g, const float from[3], const float to[3], float (*out)[3], int max);

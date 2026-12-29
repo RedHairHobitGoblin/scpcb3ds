@@ -1,107 +1,72 @@
 # Port status
 
-Every system in SCP - Containment Breach (v1.3.11 source in `upstream/`), and where the 3DS port stands.
-`[x]` done, `[~]` partly done, `[ ]` not started.
-
-## World
-- [x] Map generation (`CreateMap`), 3 zones, checkpoints, fixed rooms
-- [x] All 96 rooms, textures, lightmaps, props
-- [x] Doors between rooms and in rooms; keycards, scanners, keypads, locks
-- [~] Elevators: the Gate A and Gate B lifts (UpdateElevators); room1lifts, 049, 008, 035 not yet
-- [ ] Security cameras and monitors (CreateSecurityCam)
-- [ ] Levers, buttons, generators (room2nuke, room2ccont, room079)
-- [ ] Decals (blood, corrosion)
-- [ ] Room overlap check for large rooms (`PreventRoomOverlap`)
-- [ ] Dimension 1499
-- [x] Fog colour and range per area (outdoors, pocket dimension trench)
-- [x] Pocket dimension (start room, 8 corridors, throne room, pillars, eyes, trench, tower, exits)
+What the original (`upstream/`, v1.3.11) has and where the 3DS port stands. This list comes from diffing the original's
+sounds, messages, FillRoom content and events against `source/`, not from memory.
+`[x]` ported and seen working in Azahar, `[c]` coded but not yet seen working, `[ ]` missing.
 
 ## Player
-- [x] Walking, sprinting, stamina, crouching, footsteps
-- [x] Blinking (hold to keep eyes closed)
-- [x] Death screen, retry
-- [x] Injuries / bleeding (Injuries, Bloodloss)
-- [ ] Sanity, heartbeat, camera shake, blur
-- [ ] Falling damage
-- [ ] Save/load (Save.bb; saving at monitors)
-- [ ] Options (sensitivity, volume, invert)
-- [ ] Difficulty levels (Safe / Euclid / Keter)
+- [x] Walking, sprint, stamina, crouch, blinking, injuries, blood loss
+- [x] Sanity, blur, heartbeat, damage sounds, blood drips, falling-over death camera
+- [c] View roll and head bob, blood loss zoom, breathing (4 levels, gas mask versions), coughing
+- [c] Injuries slow you down; vest slows turning
+- [x] SCP-008 from the first fever to the last scene, falling over when SCP-106 grabs you, vomiting
+- [c] Forced movement by SCP-012
+- [x] Footsteps in the pocket dimension
+- [x] Decontamination gas
+- [c] Eyedrops tearing up, SCP-1025 diseases (6) after reading, SCP-427 worn for minutes, delayed death
 
-## Items (131 templates)
-- [x] Pick up, inventory, drop, documents, keycards, first aid, eyedrops, S-NAV map
-- [ ] Gas masks, hazmat suits, ballistic vests (wearables)
-- [ ] Radios and channels, batteries
-- [ ] Night vision goggles
-- [ ] SCP-500, SCP-714, SCP-1025, SCP-427, SCP-513, SCP-148, SCP-1499, SCP-860
-- [ ] Syringes, pills, cups (SCP-294)
-- [x] SCP-914 refining: knob and key, booths, all 235 Use914 recipes, player in the booth
-- [ ] SCP-294 drinks
-
-## NPCs
-- [x] SCP-173 (now collides with walls inside rooms)
-- [x] SCP-106 (rises, chases, teleports, kills; femur breaker recontainment; Tesla gates fry it)
-- [x] SCP-096 (sitting, rage, chase, and the wandering state from room2servers / 096spawn)
-- [x] SCP-049 (waits in its chamber until room049's power is back; room2sl, room4)
-- [x] Guards, Class-D (intro and scripted events)
-- [x] SCP-049-2 zombies, SCP-008-1 surgeon (medibay)
-- [x] SCP-939, SCP-966, SCP-066, SCP-372, SCP-513-1, SCP-1048-A, SCP-035 (host)
-- [x] MTF (Nine-Tailed Fox) units
-- [x] SCP-860-2 (forest), SCP-1499-1
-- [ ] SCP-035 tentacles, the 1123 officer (a guard stands in)
-- [ ] Apache (Gate A)
-
-## Events (UpdateEvents.bb)
-Ported: every event in InitEvents except the three below, including the femur breaker (room106),
-008, the Tesla gates, room049's generator and elevators, room2servers (096 and the guard), 096spawn,
-the electrical centre (remote door control: the gates stay shut until SCP-079 opens them), 079,
-012, 035, 895 (coffin / coffin106), 970 (room2storage), 294 (system keyboard for the keypad,
-drinks from SCP-294.ini), 1162, 1123 (audio-led), 205 (sounds; shadow figures not drawn),
-1048a, room3pit1048, the gas airlocks, room2sl, room2closets, endroom106, room3storage, medibay,
-pj, testroom, room4, room2offices2 / 035, room3pitduck, room1lifts, room2nuke (levers, warhead).
-
-Levers (UpdateLever) are drawn and pulled with L; the 3DS shows a use-ring when one is in reach.
-
-The three that build their own worlds (tested in Azahar: entered, walked, events fire):
-- room2tunnel: the maintenance tunnels, a 19 x 19 maze of the seven mt*.rmesh pieces 8 m up, generated
-  from the map seed (so it's the same after loading), two elevators, the generator room with SCP-500-01
-  and night vision goggles, SCP-106 and two SCP-966 the first time down.
-- room860: SCP-860's forest, a 10 x 10 grid of 12 m terrain tiles 30 m up (GenForestGrid / PlaceForest),
-  the key-only wooden door, the logs, SCP-860-2 (all four states) and its music. The converter bakes the
-  five tile types with the path texture pre-blended and about a fifth of the original's trees.
-- dimension1499: the castle 800 m up and 40 m chunks streamed around the player (two rings instead of
-  three), SCP-1499-1 wandering and attacking, the king's throne-room scene, SCP-1499 to enter and leave.
-  Fewer SCP-1499-1 and no crowd of animated figures in the throne room.
-
-The tunnels, the forest and 1499 are "overlay areas": while the player is inside one, only its pieces
-(and doors) are drawn and collided with. room2test1074 is disabled in the original.
-
-## Tested in Azahar (2026-10-21)
-Femur breaker, 008, room049, room2servers, 035, 012, 079 (speech plays), the tunnels (106 rises at the
-elevator), the forest (860-2 shows up), dimension 1499 (1499-1 wander), 294 (asks for quarters), 1162
-(trade and lung), 970 corridor, storeroom (lights out), 205, 1123, room3pit duck, room2sl (049 waits).
-A 200-door noclip tour runs without a crash.
-
-Fixed along the way: roomLoad crashed when an allocation failed (it now fails cleanly); the sound
-cache is capped at 3 MB and event models load on first use and free after 3 s unused, so room
-streaming keeps its memory.
-
-Debug build only: SELECT noclip (also god mode), ZR next event control (R+ZR skips five, and
-sdmc:/3ds/scpcb3ds/spot.txt picks the first), ZL tunnels / forest / 1499.
-
-## Audio
-- Long sounds (voice lines, over ~12 s) stream from romfs instead of being decoded into memory.
-- Azahar needs a `3ds/dspfirm.cdc` on its virtual SD card or ndsp won't start and the game is silent;
-  its HLE audio accepts any placeholder file. Real hardware needs the firmware dumped with DSP1.
-
-## Endings
-- [x] Gate A (A1 Chaos Insurgency, A2 recontained 106 / MTF)
-- [x] Gate B (B2 remote detonation, B3 MTF capture)
-- [x] Ending screen and THE END (credits roll not yet)
+## Items
+- [x] Pick up, drop, documents, keycards, 914 recipes
+- [x] Radio, S-NAV, clipboard, wallet, SCP-1025 pages, gas mask and night vision overlays
+- [x] SCP-049 tears off a hazmat suit
+- [x] SCP-049 takes SCP-714 off you
+- [x] Vests and hazmat suits with put-on timers, first aid x4 with timer, eyedrops x3, syringes x3, pills, cigarettes,
+      420-J, badges, ticket, key, coins
+- [c] Refusals when a hazmat suit, gas mask or headgear is in the way
+- [x] Batteries running out in the goggles, low battery in the S-NAV, putting in a new battery
+- [x] Radio: scrolling text on channels 1 to 4
+- [c] Radio: code channel, static near 895 and in the pocket dimension
+- [x] SCP-1048's drawings
+- [c] Access code drawn on the Burnt Note and Document SCP-372
+- [x] SCP-294: coins, dispensing, taking the cup, drinking, vomiting
+- [c] SCP-294: exploding drinks, cup colours
+- [x] SCP-914 knob and key; [c] marks left inside by ruined items
 
 ## Presentation
-- [x] Title screen, pause menu
-- [x] Zone music, ambience, 3D sound
-- [x] Touch inventory, look pad for Old 3DS
-- [ ] Light flicker (LightBlink), dark rooms, flashlight-free darkness
-- [ ] Loading screens with SCP descriptions
-- [ ] Achievements
+- [x] Font, menus, achievements with popups, checkpoint monitors
+- [x] Blood and corrosion decals, smoke, light glows, infection overlay
+- [c] Bullet holes, blood spray, light flash
+- [x] Security cameras and monitors, clickable office screens
+- [c] SCP-895 feed, SCP-079 broadcasts
+- [x] Loading screens, options, ending screens
+- [x] Zone, chase and room music, ambience, announcements: every sound the game asks for exists (checked in a log, not by ear)
+- [x] Guards turning their head to look at you and tilting their aim; arrow icons on levers
+- [c] Arrow icon on SCP-914's knob and key
+
+## Game
+- [x] Named saves, saving and loading with creatures, map seeds, console
+- [x] Overlap check for large rooms (`PreventRoomOverlap`) with a re-roll for the rest: none left in 300 generated maps
+- [x] Safe, Euclid and Keter with their save rules, permadeath
+- [c] Custom difficulty in play
+- [c] Random events picked as in the original (one 682 roar, one 106 victim / sinkhole pair, coffin)
+
+## NPCs
+- [x] Models, shading, sizes and facing of every creature
+- [x] 066, statue, guards, Class-D, clerk
+- [x] 173, 106, 096, 049, 939, zombies and the 008 surgeon: behaviour rewritten for v1.3 after the original
+- [x] 966, 372, 513-1, 1048, 1048-A, 035, 860-2 and 1499-1 in motion
+- [x] MTF: voice lines, announcements, camera check, shooting, containing 173
+- [c] MTF fighting 106 / 049 / 096
+- [x] 096 tearing open the elevator, 106 corrosion, Apache helicopters
+- [c] 966 insomnia messages
+
+## Events
+- [x] All 68 events of one test map run without a crash; 27 interactive spots
+- [x] Intro, alarm room, Gate A with 106 loose and contained, Gate B ending B3
+- [x] Forest, tunnels, dimension 1499, SCP-1162, pocket dimension
+- [x] Gate B ending B2 with the warheads
+- [x] Waking up as an SCP-049-2 after SCP-049 catches you in its own chamber
+- [x] SCP-205 and SCP-1123
+
+## Not ported on purpose
+- `room2test1074` is disabled in the original. FPS, resolution and mouse options don't apply to a 3DS.

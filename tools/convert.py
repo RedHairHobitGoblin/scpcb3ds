@@ -16,12 +16,14 @@ import shutil
 import re
 import struct
 import sys
+import unicodedata
 
 import numpy as np
 from PIL import Image, ImageChops
 
 import b3d
 import b3danim
+import extras
 import fillroom
 import xmodel
 
@@ -128,6 +130,19 @@ def convert_texture(src, dst, limit, alpha, flip=True, size=None):
 
 # --- room conversion --------------------------------------------------------
 
+class MetalTri(tuple):
+    """A collision triangle whose texture has stepsound = 1 in materials.ini."""
+
+
+METAL_TEX = set()
+
+
+def load_materials(upstream):
+    for row in extras.read_ini(os.path.join(upstream, "Data", "materials.ini")):
+        if row.get("stepsound", "0").split(";")[0].strip() == "1":
+            METAL_TEX.add(row["name"].lower())
+
+
 class Surface:
     def __init__(self):
         self.flags = 0
@@ -190,7 +205,9 @@ def load_rmesh(path):
             if not s.flags & SURF_ALPHA:
                 for t in range(nt):
                     a, b, c = tris[t * 3: t * 3 + 3]
-                    collision.append(positions[a] + positions[b] + positions[c])
+                    tri = positions[a] + positions[b] + positions[c]
+                    metal = s.diffuse and s.diffuse.replace("\\", "/").split("/")[-1].lower() in METAL_TEX
+                    collision.append(MetalTri(tri) if metal else tri)
             surfaces.append(s)
 
         for _ in range(read_i(f)):  # invisible collision meshes
@@ -264,6 +281,11 @@ def write_room(path, surfaces, collision, start, texkeys, hidden=()):
         else:
             f.write(struct.pack("<B4f", 0, 0, 0, 0, 0))
         f.write(struct.pack("<I", len(collision)))  # triangles that also block sight
+        bits = bytearray((len(collision) + 7) // 8)  # metal floors (footstep sounds)
+        for i, tri in enumerate(collision):
+            if isinstance(tri, MetalTri):
+                bits[i >> 3] |= 1 << (i & 7)
+        f.write(bits)
 
 
 def split_large(surfaces):
@@ -312,6 +334,7 @@ def parse_rooms_ini(path):
             "commonness": max(min(num(r.get("commonness")), 100), 0),
             "zones": [num(r.get(f"zone{i + 1}")) for i in range(5)],
             "large": num(r.get("large")),
+            "nooverlap": r.get("disableoverlapcheck", "").lower() == "true",
         }
         out.append((r["name"], r["mesh path"].replace("\\", "/"), info))
     return out
@@ -498,12 +521,28 @@ def merge_surfaces(surfaces):
 PROP_LIGHT = 120
 
 # Meshes FillRoom loads and parents to the room (file, Blitz room-local position in
-# room units, scale): "173" = Objects[9], [10]; "start" = Objects[0] (IntroDesk).
+# room units, scale): "173" = Objects[9], [10].
 ROOM_MESHES = {
     "173": [("GFX/map/173_2.b3d", (0, 0, 0), ROOM_SCALE), ("GFX/map/intro_labels.b3d", (0, 0, 0), ROOM_SCALE)],
-    "start": [("GFX/map/IntroDesk.b3d", (272, 0, 400), ROOM_SCALE),
-              ("GFX/map/IntroDrawer.b3d", (448, 0, 192), ROOM_SCALE)],
 }
+
+
+# Invisible collision FillRoom adds as children of r\obj (so scaled by RoomScale)
+ROOM_HITBOXES = {"room3offices": "room3offices_hb.b3d", "roompj": "372_hb.b3d", "room1123": "1123_hb.b3d", "room3storage": "room3storage_hb.b3d",
+                 "room3z2": "room3z2_hb.b3d", "gatea": "gatea_hitbox1.b3d", "room049": "room049_hb.b3d",
+                 "dimension1499": "dimension1499/1499object0_cull.b3d"}
+
+
+def room_hitbox(upstream, name):
+    src = ROOM_HITBOXES.get(name.lower())
+    path = src and os.path.join(upstream, "GFX", "map", src)
+    if not path or not os.path.exists(path):
+        return []
+    out = []
+    for tris in load_model(path).values():
+        for tri in tris:
+            out.append(sum((to_3ds(*v[0]) for v in tri), ()))
+    return out
 
 
 def bake_room_meshes(upstream, name, done_tex):
@@ -596,6 +635,7 @@ def convert_rmesh(upstream, romfs, name, mesh_path, done_tex):
     mesh_surfs, mesh_col = bake_room_meshes(upstream, name, done_tex)
     surfaces += mesh_surfs
     collision += mesh_col
+    hidden = list(hidden) + room_hitbox(upstream, name)
 
     file_key = tex_key(name)
     keys = [k for s in surfaces for k in (s.diffuse_key, s.lightmap_key)]
@@ -603,6 +643,24 @@ def convert_rmesh(upstream, romfs, name, mesh_path, done_tex):
     nv = sum(s.nverts for s in surfaces)
     print(f"{name:24s} {len(surfaces):3d} surfs {nv:6d} verts {len(collision):6d} col tris")
     return file_key, nbytes
+
+
+def drawn_extents(mesh_path):
+    """Bounds of the drawn room mesh; the map generator keeps rooms from overlapping with it."""
+    pts = [v for s in load_rmesh(mesh_path)[0]
+           for v in np.frombuffer(s.verts, dtype="<f4").reshape(-1, 8)[:, :3].astype(float)]
+    return np.min(pts, axis=0).tolist() + np.max(pts, axis=0).tolist()
+
+
+def write_rooms_txt(upstream, romfs, room_list):
+    # key shape commonness zone1..zone5 large name minx miny minz maxx maxy maxz
+    paths = {name: mesh for name, mesh, _ in parse_rooms_ini(os.path.join(upstream, "Data", "rooms.ini"))}
+    with open(os.path.join(romfs, "rooms.txt"), "w") as f:
+        for name, key, info in room_list:
+            zones = " ".join(str(z) for z in info["zones"])
+            box = [0.0] * 6 if info["nooverlap"] else drawn_extents(os.path.join(upstream, paths[name]))
+            f.write(f"{key} {info['shape']} {info['commonness']} {zones} {info['large']} {name.lower()} "
+                    + " ".join(f"{v:.3f}" for v in box) + "\n")
 
 
 def main():
@@ -615,6 +673,7 @@ def main():
     os.makedirs(os.path.join(romfs, "tex"), exist_ok=True)
     os.makedirs(os.path.join(romfs, "models"), exist_ok=True)
 
+    load_materials(upstream)
     done_tex = {}
     room_list = []
     tex_bytes = 0
@@ -635,9 +694,12 @@ def main():
     for model in MODELS:
         convert_model(upstream, romfs, *model, done_tex)
     convert_items(upstream, romfs, done_tex)
-    convert_fill(upstream, romfs)
+    rooms = [(n, os.path.join(upstream, m), i) for n, m, i in parse_rooms_ini(os.path.join(upstream, "Data", "rooms.ini"))]
+    extras.convert_ents(upstream, romfs, rooms, tex_key, read_str, read_i)
+    extras.convert_fx(upstream, romfs, convert_texture)
     convert_npcs(upstream, romfs, done_tex)
     convert_skinned(upstream, romfs, done_tex)
+    convert_skins(upstream, romfs)
     convert_pd(upstream, romfs, done_tex)
     convert_forest(upstream, romfs, done_tex)
     convert_menu(upstream, romfs)
@@ -646,11 +708,7 @@ def main():
     # dimension 1499's chunk layouts
     shutil.copy(os.path.join(upstream, "Data", "1499chunks.INI"), os.path.join(romfs, "1499chunks.ini"))
 
-    # key shape commonness zone1..zone5 large name
-    with open(os.path.join(romfs, "rooms.txt"), "w") as f:
-        for name, key, info in room_list:
-            zones = " ".join(str(z) for z in info["zones"])
-            f.write(f"{key} {info['shape']} {info['commonness']} {zones} {info['large']} {name.lower()}\n")
+    write_rooms_txt(upstream, romfs, room_list)
     print(f"{len(room_list)} rooms, {sum(done_tex.values())} textures ({tex_bytes // 1024} KiB)")
 
 
@@ -673,10 +731,14 @@ def convert_inv_icon(src, dst):
 
 def convert_doc(src, dst):
     # Tall pages get a 1024-row texture so the text stays readable when zoomed.
-    w, h = Image.open(src).size
+    a = np.array(Image.open(src).convert("RGB"))
+    a[(a[..., 0] > 200) & (a[..., 1] < 60) & (a[..., 2] > 200)] = 0
+    h, w = a.shape[:2]
     tw = pow2_at_most(w, DOC_SIZE)
     th = 1024 if h > w * 1.25 and w > 300 else pow2_at_most(h, DOC_SIZE)
-    convert_texture(src, dst, DOC_SIZE, False, flip=False, size=(tw, th))
+    Image.fromarray(a).save(dst + ".png")
+    convert_texture(dst + ".png", dst, DOC_SIZE, False, flip=False, size=(tw, th))
+    os.remove(dst + ".png")
     with open(dst, "r+b") as f:
         f.seek(10)
         f.write(struct.pack("<H", round(h / w * 1000)))
@@ -690,7 +752,7 @@ def convert_items(upstream, romfs, done_tex):
     lines = []
     for t in templates:
         obj = t["obj"]
-        mkey = "item_" + tex_key(obj) + ("_" + tex_key(t["tex"]) if t["tex"] else "")
+        mkey = "item_" + tex_key(obj) + ("_" + tex_key(t["tex"]) if t["tex"] else "") + ("_%02x%02x%02x" % t["tint"] if t["tint"] else "")
         if mkey not in models:
             src = os.path.join(upstream, obj)
             try:
@@ -699,6 +761,12 @@ def convert_items(upstream, romfs, done_tex):
                 surfs, _ = model_surfaces(model, lambda p, sc=sc: (p[0] * sc, p[1] * sc, -p[2] * sc), done_tex,
                                           os.path.dirname(src), MODEL_LIGHT,
                                           os.path.join(upstream, t["tex"]) if t["tex"] else None)
+                for x in surfs if t["tint"] else ():  # EntityColor
+                    v = bytearray(x.verts)
+                    for i in range(x.nverts):
+                        for c in range(3):
+                            v[i * 32 + 28 + c] = v[i * 32 + 28 + c] * t["tint"][c] // 255
+                    x.verts = bytes(v)
                 write_room(os.path.join(romfs, "models", mkey + ".scr"), surfs, [], None,
                            [x.diffuse_key for x in surfs])
                 models[mkey] = True
@@ -718,47 +786,11 @@ def convert_items(upstream, romfs, done_tex):
             elif not os.path.exists(doc_src):
                 doc = ""
         lines.append("	".join([t["name"].lower(), t["tempname"].lower(), mkey if models[mkey] else "-",
-                                 inv, doc or "-", t["name"]]))
+                                 inv, doc or "-", t["name"], str(t["sound"])]))
     with open(os.path.join(romfs, "items.txt"), "w") as f:
         f.write("\n".join(lines) + "\n")
+    convert_inv_icon(os.path.join(upstream, "GFX", "items", "INVclipboard2.jpg"), os.path.join(romfs, "inv", "invclipboard2.t3d"))
     print(f"{len(templates)} item templates, {sum(models.values())} item models")
-
-
-def intro_cell_doors():
-    """FillRoom "173": the cell block doors created in For loops (Blitz room units).
-    Returns dicts like fillroom.extract's, plus noButtons."""
-    out = []
-    door = lambda x, z, angle, open_=0, locked=1, nob=0: out.append(
-        {"x": x * ROOM_SCALE, "y": 0.0, "z": z * ROOM_SCALE, "angle": angle, "open": open_, "big": 0,
-         "keycard": 0, "code": "", "locked": locked, "noButtons": nob})
-    for ztemp in range(2):
-        door(-5760, 320 + 896 * ztemp, 0)
-        door(-8288, 320 + 896 * ztemp, 0, open_=1 if ztemp == 0 else 0)
-        for xtemp in range(3):
-            door(-(7424.0 - 512.0 * xtemp), 1008.0 - 480.0 * ztemp, 0 if ztemp else 180, nob=1)
-        for xtemp in range(5):
-            # xtemp = 2, ztemp = 1 is the player's cell (RoomDoors[6])
-            door(-(5120.0 - 512.0 * xtemp), 1008.0 - 480.0 * ztemp, 0 if ztemp else 180, nob=1)
-    return out
-
-
-def convert_fill(upstream, romfs):
-    rooms, skipped = fillroom.extract(os.path.join(upstream, "MapSystem.bb"))
-    rooms.setdefault("173", {"doors": [], "items": []})["doors"] += intro_cell_doors()
-    with open(os.path.join(romfs, "fill.txt"), "w") as f:
-        for name, r in sorted(rooms.items()):
-            for d in r["doors"]:
-                # Blitz room-local -> 3DS room-local (mirror Z)
-                f.write(f"D	{name}	{d['x']:.4f}	{d['y']:.4f}	{-d['z']:.4f}	{int(d['angle'])}	{d['open']}	"
-                        f"{d['big']}	{d['keycard']}	{d['locked']}	{d['code'] or '-'}	{d.get('noButtons', 0)}	{d.get('roomDoor', -1)}\n")
-            for idx, (x, y, z) in sorted(r.get("objects", {}).items()):
-                f.write(f"O	{name}	{idx}	{x:.4f}	{y:.4f}	{-z:.4f}\n")
-            for it in r["items"]:
-                f.write(f"I	{name}	{it['x']:.4f}	{it['y']:.4f}	{-it['z']:.4f}	{it['name'].lower()}	"
-                        f"{it['tempname'].lower()}\n")
-    nd = sum(len(r["doors"]) for r in rooms.values())
-    ni = sum(len(r["items"]) for r in rooms.values())
-    print(f"fill: {nd} doors, {ni} items in {len(rooms)} rooms ({skipped} spawns skipped)")
 
 
 def convert_padded(src, dst, size, canvas, alpha=False):
@@ -795,8 +827,35 @@ PD_MESHES = [
     # the rubber duck (room2offices2, room3pitduck: ScaleEntity 0.07, EntityTexture duck1.png); medibay props
     ("duck", "GFX/npcs/duck_low_res.b3d", 0.07, "GFX/npcs/duck1.png"),
     ("medibay_props", "GFX/map/medibay_props.b3d"),
-    # SCP-1048 holding its drawing (room3pit1048), in its bind pose
-    ("1048pp", "GFX/npcs/scp-1048pp.b3d", 0.05),
+    # security cameras and their monitors (CreateSecurityCam), checkpoint monitors (Monitor2/3, scale 2 under r\obj)
+    ("cambase", "GFX/map/cambase.x", 0.0015),
+    ("camhead", "GFX/map/CamHead.b3d", 0.01),
+    ("monitor", "GFX/map/monitor.b3d", ROOM_SCALE * 4.5 * 0.4),
+    ("monitor_cp", "GFX/map/monitor_checkpoint.b3d", 2.0 * ROOM_SCALE),
+    ("fan", "GFX/map/fan.b3d"),
+    # SCP-914's key and knob, the airlock pipes and the Tesla gate's caution signs
+    ("914key", "GFX/map/914key.x"),
+    ("914knob", "GFX/map/914knob.x"),
+    ("room2gw_pipes", "GFX/map/room2gw_pipes.b3d"),
+    ("room3gw_pipes", "GFX/map/room3gw_pipes.b3d"),
+    ("tesla_caution", "GFX/map/room2tesla_caution.b3d"),
+    ("lightcone", "GFX/lightcone.b3d", 0.01),
+    ("elevatordoor", "GFX/map/elevatordoor.b3d"),
+    ("173box", "GFX/173box.b3d"),
+    ("gateawall1", "GFX/map/gateawall1.b3d"),
+    ("gateawall2", "GFX/map/gateawall2.b3d"),
+    ("introdesk", "GFX/map/IntroDesk.b3d"),
+    ("introdrawer", "GFX/map/IntroDrawer.b3d"),
+    ("lightgunbase", "GFX/map/lightgunbase.b3d"),
+    ("lightgun", "GFX/map/lightgun.b3d"),
+    ("cupliquid", "GFX/items/cupliquid.x", 0.04),
+    ("682arm", "GFX/npcs/682arm.b3d", 0.15),
+    ("s2", "GFX/npcs/s2.b3d", 0.32 / 21.3),
+    ("apache", "GFX/apache.b3d", 0.6),
+    ("apacherotor", "GFX/apacherotor.b3d", 0.6),
+    ("apacherotor2", "GFX/apacherotor2.b3d", 0.6),
+    ("duck2", "GFX/npcs/duck_low_res.b3d", 0.07, "GFX/npcs/duck2.png"),
+    ("duck3", "GFX/npcs/duck_low_res.b3d", 0.07, "GFX/npcs/duck3.png"),
     # SCP-860's wooden door (room860 r\Objects[3]/[4], ScaleEntity 46,45,46 RoomScale) and its frame
     # (r\Objects[2], 45,45,80), and the forest's end walls (PlaceForest: DetailMesh[5])
     ("860_door", "GFX/map/forest/door.b3d", (46 * ROOM_SCALE, 45 * ROOM_SCALE, 46 * ROOM_SCALE)),
@@ -822,8 +881,10 @@ PD_MESHES = [
 ]
 
 
-def convert_pd(upstream, romfs, done_tex):
+def convert_pd(upstream, romfs, done_tex, only=None):
     for entry in PD_MESHES:
+        if only and entry[0] not in only:
+            continue
         name, src = entry[:2]
         sc = entry[2] if len(entry) > 2 else ROOM_SCALE
         tex_override = os.path.join(upstream, entry[3]) if len(entry) > 3 else None
@@ -987,76 +1048,96 @@ def convert_menu(upstream, romfs):
     os.remove(os.path.join(out, "title.png"))
     # GFX/endingscreen.pt is a JPEG (DrawEnding)
     convert_padded(os.path.join(upstream, "GFX", "endingscreen.pt"), os.path.join(out, "ending.t3d"), (240, 240), (256, 256))
+    convert_padded(os.path.join(upstream, "GFX", "creditsscreen.pt"), os.path.join(out, "credits.t3d"), (240, 240), (256, 256))
+    with open(os.path.join(upstream, "Credits.txt"), encoding="utf-8-sig") as f:
+        names = [unicodedata.normalize("NFKD", line.strip().replace("\u00df", "ss")).encode("ascii", "ignore").decode() for line in f]
+    with open(os.path.join(romfs, "credits.txt"), "w", encoding="ascii", errors="replace", newline="\n") as f:
+        f.write("\n".join(names) + "\n")
     print("menu art converted")
 
 
 NPC_MODELS = [
-    # name, file, scale (NPCs.bb: 173 is scaled to 0.35 / MeshDepth... see CreateNPC)
-    ("npc173", "GFX/npcs/173_2.b3d", None),
+    ("npc173", "GFX/npcs/173_2.b3d", 0.35),  # name, file, depth (CreateNPC: 0.35 / MeshDepth)
 ]
 
 
-# Animated NPCs: name, model, ScaleEntity value from CreateNPC / NPCs.ini
+# Animated NPCs as CreateNPC sets them up: name, model, ScaleEntity value or (width,) for width / MeshWidth,
+# RotateEntity pitch of -90, height of the model's origin above the floor (collider radius - PositionEntity offset)
 SKINNED_NPCS = [
-    # name, model, ScaleEntity value (NPCs.ini scale / divisor in CreateNPC), or None to size to a height
-    ("106", "GFX/npcs/106_2.b3d", 0.25 / 2.2),
-    ("096", "GFX/npcs/scp096.b3d", 0.6 / 3.0),
-    ("049", "GFX/npcs/scp-049.b3d", None),
-    ("guard", "GFX/npcs/guard.b3d", 0.29 / 2.5),
-    ("classd", "GFX/npcs/classd.b3d", None),
-    ("mtf", "GFX/npcs/MTF2.b3d", None),
-    ("939", "GFX/npcs/scp-939.b3d", None),
-    ("966", "GFX/npcs/scp-966.b3d", None),
-    ("zombie", "GFX/npcs/zombie1.b3d", None),
-    ("surgeon", "GFX/npcs/zombiesurgeon.b3d", None),
-    ("066", "GFX/npcs/scp-066.b3d", None),
-    ("372", "GFX/npcs/372.b3d", None),
-    ("5131", "GFX/npcs/bll.b3d", None),
-    ("1048a", "GFX/npcs/scp-1048a.b3d", None),
-    ("035", "GFX/npcs/035.b3d", None),  # the host SCP-035 wears (room035)
-    ("860", "GFX/npcs/forestmonster.b3d", 0.5 / 20.0),  # SCP-860-2 (NPCs.ini scale / 20)
-    ("1499", "GFX/npcs/1499-1.b3d", 0.08 / 4.0),  # SCP-1499-1 (NPCs.ini scale / 4)
-    ("tentacle", "GFX/npcs/035tentacle.b3d", 0.065, "tentacle.jpg"),  # the mesh names no texture
-    ("clerk", "GFX/npcs/clerk.b3d", None),
+    ("106", "GFX/npcs/106_2.b3d", 0.25 / 2.2, False, 0.05),
+    ("096", "GFX/npcs/scp096.b3d", 0.6 / 3.0, False, 0.23),
+    ("049", "GFX/npcs/scp-049.b3d", 1.2, False, -0.02),
+    ("guard", "GFX/npcs/guard.b3d", 0.29 / 2.5, False, 0),
+    ("classd", "GFX/npcs/classd.b3d", (0.5,), False, 0),
+    ("mtf", "GFX/npcs/MTF2.b3d", 0.29 / 2.5, True, 0.05),
+    ("939", "GFX/npcs/scp-939.b3d", 0.5 / 2.5, True, 0.02),
+    ("966", "GFX/npcs/scp-966.b3d", 0.5 / 40, True, 0),
+    ("zombie", "GFX/npcs/zombie1.b3d", 0.27 / 2.5, True, 0),
+    ("surgeon", "GFX/npcs/zombiesurgeon.b3d", (0.5,), False, 0),
+    ("066", "GFX/npcs/scp-066.b3d", 0.17 / 2.5, True, 0),
+    ("372", "GFX/npcs/372.b3d", (0.35,), False, 0),
+    ("5131", "GFX/npcs/bll.b3d", (1.8,), False, 0),
+    ("1048a", "GFX/npcs/scp-1048a.b3d", 0.05, True, 0),
+    ("035", "GFX/npcs/035.b3d", (0.5,), False, 0),
+    ("860", "GFX/npcs/forestmonster.b3d", 0.5 / 20.0, True, 0.15),
+    ("1499", "GFX/npcs/1499-1.b3d", 0.08 / 4.0, False, 0),
+    ("tentacle", "GFX/npcs/035tentacle.b3d", 0.065, True, 0, "tentacle.jpg"),  # the mesh names no texture
+    ("clerk", "GFX/npcs/clerk.b3d", (0.5,), False, 0),
+    ("1048", "GFX/npcs/scp-1048.b3d", 0.05, True, 0),
+    ("nazi", "GFX/npcs/naziofficer.b3d", (0.5,), False, 0),
+    ("205a", "GFX/npcs/205_demon1.b3d", 0.05, True, 0),
+    ("205b", "GFX/npcs/205_demon2.b3d", 0.05, True, 0),
+    ("205c", "GFX/npcs/205_demon3.b3d", 0.05, True, 0),
+    ("205d", "GFX/npcs/205_woman.b3d", 0.05, True, 0),
+    ("1048pp", "GFX/npcs/scp-1048pp.b3d", 0.05, True, 0),
 ]
-# target heights (m) for the models sized from MeshWidth/MeshHeight at runtime
-NPC_HEIGHTS = {"049": 1.25, "classd": 1.25, "mtf": 1.25, "939": 1.3, "zombie": 1.2, "surgeon": 1.2,
-               "066": 0.35, "372": 0.3, "5131": 1.9, "966": 1.7, "1048a": 0.35, "035": 1.25, "clerk": 1.25}
-NPC_HEIGHT = 1.25  # fallback for models whose scale comes from MeshHeight at runtime
+
+# Other faces for the same models (DTextures, ChangeNPCTextureID, EntityTexture on corpses)
+NPC_SKINS = ["gonzales", "corpse", "scientist", "scientist2", "janitor", "106victim", "classd2", "035victim", "body1", "body2", "classd3",
+             "1499_King", "1499_normal"]
+
+
+def convert_skins(upstream, romfs):
+    for name in NPC_SKINS:
+        convert_texture(os.path.join(upstream, "GFX", "npcs", name + ".jpg"), os.path.join(romfs, "tex", "skin_" + name.lower() + ".t3d"),
+                        MAX_DIFFUSE, False)
+    for i in range(1, 21):
+        convert_texture(os.path.join(upstream, "GFX", "items", "1048", f"1048_{i}.jpg"), os.path.join(romfs, "tex", f"draw1048_{i}.t3d"), 64, False)
 
 
 def convert_skinned(upstream, romfs, done_tex):
     os.makedirs(os.path.join(romfs, "npcs"), exist_ok=True)
     lines = []
-    for name, src, scale, *tex in SKINNED_NPCS:
+    for name, src, scale, tilt, rise, *tex in SKINNED_NPCS:
         path = os.path.join(upstream, src)
         try:
             bones, mesh, vw, last = b3danim.load_anim_b3d(path)
         except Exception as ex:
             print(f"skinned {name}: {ex}")
             continue
-        lo, hi = b3danim.bounds_world(bones, mesh)
-        if scale is None:
-            scale = NPC_HEIGHTS.get(name, NPC_HEIGHT) / max(hi[1] - lo[1], 1e-4)
+        if isinstance(scale, tuple):
+            lo, hi = b3danim.bounds_bind(mesh)
+            scale = scale[0] / (hi[0] - lo[0])
+        if tilt:
+            bones, vw = b3danim.pitch_up(bones, vw)
         keys = [model_texture(done_tex, os.path.dirname(path), t or (tex[0] if tex else None)) for t, _ in mesh["surfs"]]
         b3danim.write_skn(os.path.join(romfs, "npcs", name + ".skn"), bones, mesh, vw, last, keys)
-        lines.append(f"{name} {scale:.6f} {lo[1]:.4f}")
-        print(f"skinned {name:6s} {len(bones):3d} bones {len(mesh['verts']):5d} verts {last:5d} frames "
-              f"height {(hi[1] - lo[1]) * scale:.2f}")
+        lines.append(f"{name} {scale:.6f} {rise:.2f}")
+        print(f"skinned {name:8s} {len(bones):3d} bones {len(mesh['verts']):5d} verts {last:5d} frames scale {scale:.4f}")
     with open(os.path.join(romfs, "npcs", "npcs.txt"), "w") as f:
         f.write("\n".join(lines) + "\n")
 
 
 def convert_npcs(upstream, romfs, done_tex):
-    for name, src, scale in NPC_MODELS:
+    for name, src, depth in NPC_MODELS:
         path = os.path.join(upstream, src)
         model = load_model(path)
         lo, hi = xmodel.bounds(model)
-        # CreateNPC (NPCtype173): the statue is about 2.2 m tall at RoomScale-ish units
-        sc = scale or (1.65 / (hi[1] - lo[1]))
+        sc = depth / (hi[2] - lo[2])
         surfs, _ = model_surfaces(model, lambda p, sc=sc, y0=lo[1]: (p[0] * sc, (p[1] - y0) * sc, -p[2] * sc),
                                   done_tex, os.path.dirname(path), MODEL_LIGHT)
         write_room(os.path.join(romfs, "models", name + ".scr"), surfs, [], None, [x.diffuse_key for x in surfs])
+        model_texture(done_tex, os.path.dirname(path), "173h.pt")
         print(f"npc {name}: {sum(x.nverts for x in surfs)} verts, scale {sc:.4f}")
 
 

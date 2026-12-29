@@ -11,7 +11,7 @@
 #define NUM_CHANNELS 24
 #define MAX_CACHED 160
 #define STREAM_MIN_BYTES (96 * 1024)
-#define MAX_SFX_STREAMS 3
+#define MAX_SFX_STREAMS 6
 #define CACHE_BUDGET (3 * 1024 * 1024)
 
 static const int s_indexTable[16] = { -1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8 };
@@ -62,6 +62,13 @@ static bool wavOpen(WavFile* w, const char* name)
 	snprintf(path, sizeof(path), "romfs:/sfx/%s.wav", name);
 	memset(w, 0, sizeof(*w));
 	w->f = fopen(path, "rb");
+#ifdef DEBUG_TOOLS
+	FILE* log = fopen("sdmc:/3ds/scpcb3ds/sounds.txt", "a");
+	if (log) {
+		fprintf(log, "%s%s\n", w->f ? "" : "MISSING ", name);
+		fclose(log);
+	}
+#endif
 	if (!w->f) return false;
 	uint8_t hdr[12];
 	if (fread(hdr, 1, 12, w->f) != 12 || memcmp(hdr, "RIFF", 4) || memcmp(hdr + 8, "WAVE", 4)) goto fail;
@@ -117,12 +124,14 @@ typedef struct {
 	ndspWaveBuf wb;
 	Sound* snd;
 	bool active;
-	int stream;
+	int stream, use;
 	u64 started;
 } Channel;
 
 static bool s_ok;
 static float s_listener[3], s_listenerYaw;
+static float s_musicVolume = 1, s_sfxVolume = 1;
+static bool s_deaf;
 
 static Channel s_chan[NUM_CHANNELS];
 
@@ -252,6 +261,9 @@ static Stream s_sfxStream[MAX_SFX_STREAMS];
 
 static void setMix(int chan, float l, float r)
 {
+	float gain = chan == MUSIC_CHANNEL ? s_musicVolume : s_sfxVolume;
+	l *= gain;
+	r *= gain;
 	float mix[12] = { 0 };
 	mix[0] = l;
 	mix[1] = r;
@@ -350,18 +362,46 @@ static void streamUpdate(Stream* st)
 	if (st->eof && allDone) streamClose(st);
 }
 
+static char s_custom[48];
+
+void musicCustom(const char* name) { snprintf(s_custom, sizeof(s_custom), "%s", name ? name : ""); }
+
 void musicPlay(const char* name, float volume)
 {
+	static u64 last;
+	u64 now = osGetTime();
+	float step = fminf((now - last) / 1000.0f, 0.1f) * 70 / 250;
+	last = now;
+	if (name && s_custom[0]) name = s_custom;
 	if (!s_ok) return;
 	if (name && s_music.w.f && strcmp(name, s_music.name) == 0) {
 		s_music.volume = volume;
 		setMix(MUSIC_CHANNEL, volume, volume);
 		return;
 	}
+	if (name && s_music.w.f && s_music.volume > step) {
+		s_music.volume -= step;
+		setMix(MUSIC_CHANNEL, s_music.volume, s_music.volume);
+		return;
+	}
 	streamClose(&s_music);
-	if (!name) return;
+	if (!name || !name[0]) return;
 	s_music.volume = volume;
 	streamOpen(&s_music, name, volume, volume);
+}
+
+void audioSetDeaf(bool deaf)
+{
+	if (deaf == s_deaf || !s_ok) return;
+	s_deaf = deaf;
+	ndspSetMasterVol(deaf ? 0.0f : 1.0f);
+}
+
+void audioSetVolume(float music, float sfx)
+{
+	s_musicVolume = music;
+	s_sfxVolume = sfx;
+	if (s_ok) setMix(MUSIC_CHANNEL, s_music.volume, s_music.volume);
 }
 
 const char* musicCurrent(void) { return s_music.name; }
@@ -430,6 +470,14 @@ static void spatial(const float pos[3], float range, float volume, float* l, flo
 	*r = v * fminf(1.0f, 1.0f + pan * 0.7f);
 }
 
+static int handle(int c) { return c < 0 ? -1 : s_chan[c].use * NUM_CHANNELS + c; }
+
+static int channelOf(int h)
+{
+	int c = h < 0 ? -1 : h % NUM_CHANNELS;
+	return c >= FIRST_SFX_CHANNEL && s_chan[c].use == h / NUM_CHANNELS ? c : -1;
+}
+
 int audioBusyChannels(void)
 {
 	int n = 0;
@@ -447,6 +495,7 @@ static int startSound(const char* name, float l, float r, bool loop)
 		if (!chanBusy(c)) { chan = c; break; }
 	if (chan < 0) return -1;
 	Channel* ch = &s_chan[chan];
+	ch->use = (ch->use + 1) & 0xFFFFFF;
 	if (ch->stream >= 0) streamClose(&s_sfxStream[ch->stream]);
 	ch->stream = -1;
 	if (s->streamed) {
@@ -480,46 +529,61 @@ static int startSound(const char* name, float l, float r, bool loop)
 	return chan;
 }
 
-int sfxPlay(const char* name, float volume) { return startSound(name, volume, volume, false); }
+int sfxPlay(const char* name, float volume) { return handle(startSound(name, volume, volume, false)); }
 
 int sfxPlay3D(const char* name, const float pos[3], float range, float volume)
 {
 	float l, r;
 	spatial(pos, range, volume, &l, &r);
-	if (l <= 0.001f && r <= 0.001f) return -1;
-	return startSound(name, l, r, false);
+	return handle(startSound(name, l, r, false));
 }
 
 void sfxLoop3D(int* chan, const char* name, const float pos[3], float range, float volume)
 {
 	float l, r;
 	spatial(pos, range, volume, &l, &r);
-	bool running = *chan >= 0 && s_chan[*chan].active && s_chan[*chan].snd &&
-	               strcmp(s_chan[*chan].snd->name, name) == 0;
+	int c = channelOf(*chan);
+	bool running = c >= 0 && s_chan[c].active && s_chan[c].snd && strcmp(s_chan[c].snd->name, name) == 0;
 	if (l <= 0.001f && r <= 0.001f) {
 		if (running) sfxStop(*chan);
 		*chan = -1;
 		return;
 	}
-	if (!running) *chan = startSound(name, l, r, true);
-	else setMix(*chan, l, r);
+	if (!running) *chan = handle(startSound(name, l, r, true));
+	else setMix(c, l, r);
 }
 
-void sfxStop(int chan)
+void sfxMove(int chan, const float pos[3], float range, float volume)
 {
-	if (chan < FIRST_SFX_CHANNEL || chan >= NUM_CHANNELS || !s_ok) return;
+	int c = channelOf(chan);
+	float l, r;
+	if (c < 0 || !s_ok || !chanBusy(c)) return;
+	spatial(pos, range, volume, &l, &r);
+	setMix(c, l, r);
+}
+
+static void stopChannel(int chan)
+{
+	if (!s_ok) return;
 	if (s_chan[chan].stream >= 0) streamClose(&s_sfxStream[s_chan[chan].stream]);
 	s_chan[chan].stream = -1;
 	ndspChnWaveBufClear(chan);
 	s_chan[chan].active = false;
 }
 
+void sfxStop(int chan)
+{
+	int c = channelOf(chan);
+	if (c >= 0) stopChannel(c);
+}
+
 bool sfxPlaying(int chan)
 {
-	return chan >= FIRST_SFX_CHANNEL && chan < NUM_CHANNELS && chanBusy(chan);
+	int c = channelOf(chan);
+	return c >= 0 && chanBusy(c);
 }
 
 void sfxStopAll(void)
 {
-	for (int c = FIRST_SFX_CHANNEL; c < NUM_CHANNELS; c++) sfxStop(c);
+	for (int c = FIRST_SFX_CHANNEL; c < NUM_CHANNELS; c++) stopChannel(c);
 }

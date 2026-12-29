@@ -10,6 +10,7 @@ typedef struct {
 	char key[32];
 	char name[32];
 	int shape, commonness, zones[5], large;
+	float lo[3], hi[3];
 } RoomTemplateInfo;
 
 typedef struct {
@@ -44,4 +45,5 @@ void rngSeed(uint32_t seed);
 int rngRand(int lo, int hi);
 float rngRnd(float lo, float hi);
 
+int mapOverlap(const GeneratedMap* map, const RoomTemplateInfo* tpl, int i);
 void generateMap(GeneratedMap* map, const RoomTemplateInfo* tpl, int ntpl, uint32_t seed);

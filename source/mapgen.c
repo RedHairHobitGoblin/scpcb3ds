@@ -125,7 +125,72 @@ static void addDoor(GeneratedMap* map, float x, float z, int angle, int type, in
 	d->room = room;
 }
 
-void generateMap(GeneratedMap* map, const RoomTemplateInfo* tpl, int ntpl, uint32_t seed)
+static bool overlapChecked(const RoomTemplateInfo* t) { return t->hi[0] > t->lo[0]; }
+
+static void roomBox(const GeneratedMap* map, const RoomTemplateInfo* tpl, int i, float lo[3], float hi[3])
+{
+	const MapRoomPlacement* r = &map->rooms[i];
+	const RoomTemplateInfo* t = &tpl[r->tpl];
+	int turns = r->angle / 90;
+	float x0 = t->lo[0], x1 = t->hi[0], z0 = t->lo[2], z1 = t->hi[2];
+	for (int k = 0; k < turns; k++) {
+		float a = z0, b = z1;
+		z0 = -x1;
+		z1 = -x0;
+		x0 = a;
+		x1 = b;
+	}
+	lo[0] = x0 + r->gx * 8 + 0.05f;
+	hi[0] = x1 + r->gx * 8 - 0.05f;
+	lo[1] = t->lo[1] + 0.05f;
+	hi[1] = t->hi[1] - 0.05f;
+	lo[2] = z0 - r->gy * 8 + 0.05f;
+	hi[2] = z1 - r->gy * 8 - 0.05f;
+}
+
+static bool roomsMeet(const GeneratedMap* map, const RoomTemplateInfo* tpl, int i, int k)
+{
+	float lo[3], hi[3], l[3], h[3];
+	if (k == i || !overlapChecked(&tpl[map->rooms[i].tpl]) || !overlapChecked(&tpl[map->rooms[k].tpl])) return false;
+	roomBox(map, tpl, i, lo, hi);
+	roomBox(map, tpl, k, l, h);
+	return lo[0] < h[0] && hi[0] > l[0] && lo[1] < h[1] && hi[1] > l[1] && lo[2] < h[2] && hi[2] > l[2];
+}
+
+int mapOverlap(const GeneratedMap* map, const RoomTemplateInfo* tpl, int i)
+{
+	for (int k = 0; k < map->nrooms; k++)
+		if (roomsMeet(map, tpl, i, k)) return k;
+	return -1;
+}
+
+static bool roomFixed(const RoomTemplateInfo* t)
+{
+	return !overlapChecked(t) || !strcmp(t->name, "checkpoint1") || !strcmp(t->name, "checkpoint2") || !strcmp(t->name, "start");
+}
+
+static void preventOverlap(GeneratedMap* map, const RoomTemplateInfo* tpl, int i)
+{
+	MapRoomPlacement* r = &map->rooms[i];
+	if (roomFixed(&tpl[r->tpl]) || mapOverlap(map, tpl, i) < 0) return;
+	if (tpl[r->tpl].shape == ROOM2) {
+		r->angle = (r->angle + 180) % 360;
+		if (mapOverlap(map, tpl, i) < 0) return;
+		r->angle = (r->angle + 180) % 360;
+	}
+	for (int k = 0; k < map->nrooms; k++) {
+		MapRoomPlacement* o = &map->rooms[k];
+		if (k == i || roomFixed(&tpl[o->tpl]) || tpl[o->tpl].shape != tpl[r->tpl].shape || o->zone != r->zone) continue;
+		int t = r->tpl;
+		r->tpl = o->tpl;
+		o->tpl = t;
+		if (mapOverlap(map, tpl, i) < 0 && mapOverlap(map, tpl, k) < 0) return;
+		o->tpl = r->tpl;
+		r->tpl = t;
+	}
+}
+
+static void rollMap(GeneratedMap* map, const RoomTemplateInfo* tpl, int ntpl, uint32_t seed)
 {
 	memset(map, 0, sizeof(*map));
 	memset(s_temp, 0, sizeof(s_temp));
@@ -451,6 +516,7 @@ void generateMap(GeneratedMap* map, const RoomTemplateInfo* tpl, int ntpl, uint3
 	}
 	free(s_mapRoom);
 	s_mapRoom = NULL;
+	for (int i = 0; i < map->nrooms; i++) preventOverlap(map, tpl, i);
 
 	for (y = 0; y <= MH; y++)
 		for (x = 0; x <= MW; x++) setMt(x, y, m1(x, y));
@@ -492,5 +558,30 @@ void generateMap(GeneratedMap* map, const RoomTemplateInfo* tpl, int ntpl, uint3
 			if (spawn && y + 1 < MH + 1 && mt(x, y + 1) > 0)
 				addDoor(map, x * spacing, y * spacing + spacing / 2.0f, 0, doorType, ri);
 		}
+	}
+}
+
+static bool complete(const GeneratedMap* map, const RoomTemplateInfo* tpl)
+{
+	static const char* const needed[] = { "914", "room205", "room049", "room079", "room106", "008", "room035", "coffin", "room2cpit",
+		                                  "room513", "room966", "exit1", "gateaentrance", "medibay", "room860", "room2ccont" };
+	for (size_t n = 0; n < sizeof(needed) / sizeof(needed[0]); n++) {
+		int i = 0;
+		while (i < map->nrooms && strcmp(tpl[map->rooms[i].tpl].name, needed[n])) i++;
+		if (i == map->nrooms) return false;
+	}
+	static const char* const apart[][2] = { { "room106", "coffin" }, { "room106", "008" }, { "room106", "room079" }, { "room106", "room035" }, { "room2cpit", "room079" }, { "start", "roompj" } };
+	for (int i = 0; i < map->nrooms; i++)
+		for (int k = 0; k < map->nrooms; k++)
+			for (size_t n = 0; n < sizeof(apart) / sizeof(apart[0]); n++)
+				if (!strcmp(tpl[map->rooms[i].tpl].name, apart[n][0]) && !strcmp(tpl[map->rooms[k].tpl].name, apart[n][1]) && roomsMeet(map, tpl, i, k)) return false;
+	return true;
+}
+
+void generateMap(GeneratedMap* map, const RoomTemplateInfo* tpl, int ntpl, uint32_t seed)
+{
+	for (int tries = 0; tries < 30; tries++) {
+		rollMap(map, tpl, ntpl, seed + tries * 40503u);
+		if (complete(map, tpl)) return;
 	}
 }

@@ -22,6 +22,7 @@ typedef struct {
 	float pos[3];
 	float uv[2];
 	uint8_t bone[4], weight[4];
+	uint8_t light;
 } SkinVert;
 
 typedef struct {
@@ -35,7 +36,7 @@ typedef struct {
 	uint32_t* nidx;
 	int16_t* surfTex;
 	float scale;
-	float floorY;
+	float rise;
 	bool ok;
 } SkinModel;
 
@@ -46,6 +47,9 @@ typedef struct {
 	RoomVertex* buf;
 	float lastFrame;
 	bool posed;
+	int turn, lastTurn;
+	float turnYaw, turnPitch, lastYaw, lastPitch;
+	C3D_Tex* look[8];
 } SkinInstance;
 
 bool skinLoad(SkinModel* m, const char* name);
@@ -53,6 +57,7 @@ void skinFree(SkinModel* m);
 
 bool skinInstanceInit(SkinInstance* inst, const SkinModel* m);
 void skinInstanceFree(SkinInstance* inst);
+void skinSetTexture(SkinInstance* inst, const char* key);
 
 void skinPose(SkinInstance* inst, float frame);
 void skinDraw(SkinInstance* inst, float x, float y, float z, float yawDeg, const C3D_Mtx* view, int uLoc,

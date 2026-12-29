@@ -4,18 +4,24 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "audio.h"
+#include "body.h"
+#include "console.h"
+#include "npc.h"
 
 #define DEG2RAD ((float)M_PI / 180.0f)
 #define SPEED (38.0f / 100.0f * 70.0f)
 #define KILL_DIST 0.65f
 #define SEE_DIST 10.0f
+#define STEP 0.2f
 #define HIDE_DISTANCE 15.0f
 #define HEIGHT 1.16f
 
-static Room s_mesh;
-static bool s_meshOk;
+static Room s_mesh, s_box;
+static bool s_meshOk, s_boxOk, s_pumpkin;
+static C3D_Tex* s_faces[2];
 
 static struct {
 	bool active;
@@ -29,14 +35,32 @@ static struct {
 	float dist;
 	float waitDoor;
 	float time;
-	bool idle;
+	int idle;
+	float freeze;
+	float enemy[2];
+	bool hunting;
 } s;
 
 void npc173Load(void)
 {
 	s_meshOk = roomLoad(&s_mesh, "romfs:/models/npc173.scr");
+	s_boxOk = roomLoad(&s_box, "romfs:/models/173box.scr");
 	s.dragChan = -1;
+	s_faces[0] = roomAcquireTexture("173texture", false);
+	s_faces[1] = roomAcquireTexture("173h", false);
+	time_t now = time(NULL);
+	const struct tm* d = localtime(&now);
+	npc173Halloween(d && d->tm_mon == 9 && d->tm_mday == 31);
 }
+
+void npc173Halloween(bool on)
+{
+	for (int i = 0; s_faces[0] && s_faces[1] && i < s_mesh.ntex; i++)
+		if (s_mesh.tex[i] == s_faces[!on]) s_mesh.tex[i] = s_faces[on];
+	s_pumpkin = on;
+}
+
+bool npc173Pumpkin(void) { return s_pumpkin; }
 
 static float cellX(int gx) { return gx * 8.0f; }
 static float cellZ(int gy) { return -gy * 8.0f; }
@@ -65,47 +89,7 @@ void npc173Spawn(const World* w, const float playerPos[3])
 	s.pos[1] = 0;
 }
 
-static int boundaryDoor(const World* w, int ax, int ay, int bx, int by)
-{
-
-	float x = (cellX(ax) + cellX(bx)) * 0.5f, z = (cellZ(ay) + cellZ(by)) * 0.5f;
-	for (int i = 0; i < w->ndoors; i++)
-		if (w->doors[i].room < 0 && fabsf(w->doors[i].x - x) < 0.5f && fabsf(w->doors[i].z - z) < 0.5f) return i;
-	return -1;
-}
-
 static bool canOpen(const Door* d) { return !d->locked && d->keycard == 0 && d->code[0] == 0; }
-
-static bool nextCell(const World* w, int sx, int sy, int tx, int ty, int* nx, int* ny)
-{
-	static int prev[MAP_SIZE + 1][MAP_SIZE + 1];
-	static int queue[(MAP_SIZE + 1) * (MAP_SIZE + 1)];
-	for (int x = 0; x <= MAP_SIZE; x++)
-		for (int y = 0; y <= MAP_SIZE; y++) prev[x][y] = -1;
-	if (sx < 0 || sy < 0 || sx > MAP_SIZE || sy > MAP_SIZE) return false;
-	int head = 0, tail = 0;
-	queue[tail++] = sx * 64 + sy;
-	prev[sx][sy] = sx * 64 + sy;
-	static const int dirs[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
-	while (head < tail) {
-		int c = queue[head++], cx = c / 64, cy = c % 64;
-		if (cx == tx && cy == ty) break;
-		for (int k = 0; k < 4; k++) {
-			int x = cx + dirs[k][0], y = cy + dirs[k][1];
-			if (x < 0 || y < 0 || x > MAP_SIZE || y > MAP_SIZE || prev[x][y] >= 0 || !w->map.grid[x][y]) continue;
-			int d = boundaryDoor(w, cx, cy, x, y);
-			if (d >= 0 && !worldDoorPassable(w, d) && !canOpen(&w->doors[d])) continue;
-			prev[x][y] = c;
-			queue[tail++] = x * 64 + y;
-		}
-	}
-	if (tx < 0 || ty < 0 || tx > MAP_SIZE || ty > MAP_SIZE || prev[tx][ty] < 0) return false;
-	int c = tx * 64 + ty;
-	while (prev[c / 64][c % 64] != sx * 64 + sy && c != sx * 64 + sy) c = prev[c / 64][c % 64];
-	*nx = c / 64;
-	*ny = c % 64;
-	return true;
-}
 
 static bool inView(const PlayerView* pv, const float p[3])
 {
@@ -129,8 +113,38 @@ static bool visibleFrom(const World* w, const float eye[3], const float p[3])
 	return worldLineOfSight(w, eye, top) || worldLineOfSight(w, eye, mid);
 }
 
+static void openNearDoor(World* w)
+{
+	for (int i = 0; i < w->ndoors; i++) {
+		Door* d = &w->doors[i];
+		if (d->open || d->openstate > 0 || !canOpen(d) || fabsf(d->y - s.pos[1]) > 1.5f) continue;
+		for (int k = 0; k < 2; k++) {
+			if (!d->hasButton[k] || hypotf(d->button[k][0] - s.pos[0], d->button[k][2] - s.pos[2]) >= 0.8f) continue;
+			sfxPlay("door/dooropen173", 1.0f);
+			worldToggleDoor(w, i);
+			return;
+		}
+	}
+}
+
+static void advance(World* w, float dist)
+{
+	float dx = -sinf(s.yaw * DEG2RAD), dz = -cosf(s.yaw * DEG2RAD);
+	for (int i = 0; i < 8 && dist > 0.001f; i++, dist -= STEP) {
+		float step = fminf(dist, STEP), c[3] = { s.pos[0] + dx * step, s.pos[1] + 0.5f, s.pos[2] + dz * step };
+		worldCollide(w, c);
+		float moved = hypotf(c[0] - s.pos[0], c[2] - s.pos[2]);
+		s.pos[0] = c[0];
+		s.pos[2] = c[2];
+		if (moved < step * 0.2f) return;
+	}
+}
+
 static const char* deathMessage(const char* room)
 {
+	if (!strcmp(room, "173"))
+		return "Subject D-9341. Cause of death: Fatal cervical fracture. According to Security Chief Franklin who was present at SCP-173's containment "
+		       "chamber during the breach, the subject was killed by SCP-173 as soon as the disruptions in the electrical network started.";
 	if (!strcmp(room, "lockroom") || !strcmp(room, "room2closets") || !strcmp(room, "coffin"))
 		return "Subject D-9341. Cause of death: Fatal cervical fracture. The surveillance tapes confirm that the subject was killed by SCP-173.";
 	if (!strcmp(room, "room2doors"))
@@ -145,7 +159,7 @@ const char* npc173Update(World* w, const PlayerView* pv, float dt)
 		s.dragChan = -1;
 
 		float c[3] = { s.pos[0], s.pos[1] + HEIGHT * 0.5f, s.pos[2] };
-		if (s.active && !pv->dead && (pv->eyesClosed || !inView(pv, c)))
+		if (s.active && s.idle < 2 && !pv->dead && (pv->eyesClosed || !inView(pv, c)))
 			s.yaw = atan2f(-(pv->pos[0] - s.pos[0]), -(pv->pos[2] - s.pos[2])) / DEG2RAD;
 		return NULL;
 	}
@@ -156,113 +170,81 @@ const char* npc173Update(World* w, const PlayerView* pv, float dt)
 	s.dist = dist;
 
 	float centre[3] = { s.pos[0], s.pos[1] + HEIGHT * 0.5f, s.pos[2] };
-	bool losPlayer = dist < SEE_DIST && visibleFrom(w, pv->eye, s.pos);
-	bool watched = !pv->eyesClosed && losPlayer && inView(pv, centre);
+	bool sees = dist < SEE_DIST && visibleFrom(w, pv->eye, s.pos);
+	s.freeze -= dt;
+	bool watched = !g_cheats.noTarget && ((dist < HIDE_DISTANCE && !pv->eyesClosed && inView(pv, centre)) || s.freeze > 0);
 	s.seen = watched;
 	float oldPos[2] = { s.pos[0], s.pos[2] };
 
 	if (watched) {
-		if (dist < 3.5f && s.lastSeenTime > 60.0f) {
-			char snd[32];
+		char snd[32];
+		g_body.blur = fmaxf(fmaxf(fminf((4 - dist) / 6, 0.9f), 0.1f), g_body.blur);
+		g_body.zoom = fmaxf(g_body.zoom, (sinf((float)(osGetTime() % 7200) / 20 * DEG2RAD) + 1) * 15 * fmaxf((3.5f - dist) / 3.5f, 0));
+		if (dist < 3.5f && s.lastSeenTime > 60.0f && sees) {
 			snprintf(snd, sizeof(snd), "horror/horror%d", 3 + rand() % 2);
 			sfxPlay(snd, 1.0f);
 			s.lastSeenTime = 0;
 		}
 		if (dist < 1.5f && rand() % 700 == 0) {
-			char snd[32];
 			snprintf(snd, sizeof(snd), "scp/173/rattle%d", 1 + rand() % 3);
 			sfxPlay3D(snd, centre, 10.0f, 1.0f);
 		}
-		if (dist < 1.5f && s.lastDist > 2.0f) {
+		if (dist < 1.5f && s.lastDist > 2.0f && sees) {
 			static const int stings[5] = { 1, 2, 9, 10, 14 };
-			char snd[32];
 			snprintf(snd, sizeof(snd), "horror/horror%d", stings[rand() % 5]);
 			sfxPlay(snd, 1.0f);
+			g_body.zoom = 40;
+			g_body.heartRate = fmaxf(g_body.heartRate, 140);
+			g_body.heartVolume = 0.5f;
 		}
 		s.lastDist = dist;
 		s.soundVol = fmaxf(0.0f, s.soundVol - dt * 3.5f);
-	} else if (dist > HIDE_DISTANCE * 0.8f) {
-
-		if (rand() % 70 == 0) {
-			int pgx, pgy;
-			worldCell(pv->pos, &pgx, &pgy);
-			for (int tries = 0; tries < 12; tries++) {
-				int i = rand() % (w->map.nrooms ? w->map.nrooms : 1);
+	} else if (dist > 50) {
+		const char* room = worldRoomAt(w, pv->pos);
+		if (rand() % 70 == 0 && !w->isolated && strcmp(room, "exit1") && strcmp(room, "gatea")) {
+			int found = 0;
+			for (int i = 0; i < w->map.nrooms; i++) {
 				const MapRoomPlacement* r = &w->map.rooms[i];
-				int d = abs(r->gx - pgx) > abs(r->gy - pgy) ? abs(r->gx - pgx) : abs(r->gy - pgy);
-				if (d != 2) continue;
-				float p[3] = { cellX(r->gx), 0, cellZ(r->gy) };
-				if (visibleFrom(w, pv->eye, p) && inView(pv, p)) continue;
-				memcpy(s.pos, p, sizeof(p));
-				break;
+				float ax = fabsf(pv->pos[0] - cellX(r->gx)), az = fabsf(pv->pos[2] - cellZ(r->gy));
+				if (r->offGrid || ax <= 15 || ax >= 25 || az <= 15 || az >= 25 || rand() % ++found) continue;
+				s.pos[0] = cellX(r->gx);
+				s.pos[1] = 0;
+				s.pos[2] = cellZ(r->gy);
 			}
 		}
+	} else if (dist > HIDE_DISTANCE * 0.8f) {
+		if (rand() % 70 == 0 && !w->isolated) npcHopCloser(w, s.pos, pv->pos);
 	} else {
-
-		int sgx, sgy, pgx, pgy;
-		worldCell(s.pos, &sgx, &sgy);
-		worldCell(pv->pos, &pgx, &pgy);
-		float target[2] = { pv->pos[0], pv->pos[2] };
-		if (sgx != pgx || sgy != pgy) {
-			int nx, ny;
-			if (nextCell(w, sgx, sgy, pgx, pgy, &nx, &ny)) {
-				int d = boundaryDoor(w, sgx, sgy, nx, ny);
-				target[0] = (cellX(sgx) + cellX(nx)) * 0.5f;
-				target[1] = (cellZ(sgy) + cellZ(ny)) * 0.5f;
-
-				float cx = cellX(sgx), cz = cellZ(sgy);
-				bool alongX = nx != sgx;
-				float off = alongX ? fabsf(s.pos[2] - cz) : fabsf(s.pos[0] - cx);
-				if (off > 0.3f) {
-					target[0] = alongX ? s.pos[0] : cx;
-					target[1] = alongX ? cz : s.pos[2];
-				}
-				if (d >= 0 && !worldDoorPassable(w, d)) {
-					float ddx = w->doors[d].x - s.pos[0], ddz = w->doors[d].z - s.pos[2];
-					if (ddx * ddx + ddz * ddz < 1.2f * 1.2f) {
-						if (!w->doors[d].open && canOpen(&w->doors[d])) {
-							worldToggleDoor(w, d);
-							float dp[3] = { w->doors[d].x, 1.0f, w->doors[d].z };
-							sfxPlay3D("door/dooropen173", dp, 10.0f, 1.0f);
-						}
-						target[0] = s.pos[0];
-						target[1] = s.pos[2];
-					}
-				}
-			} else {
-				target[0] = s.pos[0];
-				target[1] = s.pos[2];
+		if (rand() % 20 == 0) openNearDoor(w);
+		if (g_cheats.noTarget) sees = s.hunting = false;
+		if (sees) {
+			s.hunting = true;
+			s.enemy[0] = pv->pos[0];
+			s.enemy[1] = pv->pos[2];
+			if (dist < KILL_DIST && !g_cheats.god) {
+				char snd[32];
+				snprintf(snd, sizeof(snd), "scp/173/necksnap%d", 1 + rand() % 3);
+				sfxPlay(snd, 1.0f);
+				if (s.dragChan >= 0) sfxStop(s.dragChan);
+				s.dragChan = -1;
+				return deathMessage(worldRoomAt(w, pv->pos));
 			}
 		}
-		float tx = target[0] - s.pos[0], tz = target[1] - s.pos[2];
-		float tl = sqrtf(tx * tx + tz * tz);
-		float step = SPEED * dt;
-		if (tl > 1e-3f) {
-			if (step > tl) step = tl;
-			s.pos[0] += tx / tl * step;
-			s.pos[2] += tz / tl * step;
-
-			float c[3] = { s.pos[0], s.pos[1] + 0.5f, s.pos[2] };
-			worldCollide(w, c);
-			s.pos[0] = c[0];
-			s.pos[2] = c[2];
-		}
-
-		if (losPlayer && dist < KILL_DIST) {
-			char snd[32];
-			snprintf(snd, sizeof(snd), "scp/173/necksnap%d", 1 + rand() % 3);
-			sfxPlay(snd, 1.0f);
-			if (s.dragChan >= 0) sfxStop(s.dragChan);
-			s.dragChan = -1;
-			return deathMessage(worldRoomAt(w, pv->pos));
+		if (s.hunting) {
+			float ex = s.enemy[0] - s.pos[0], ez = s.enemy[1] - s.pos[2], left = sqrtf(ex * ex + ez * ez);
+			s.yaw = atan2f(-ex, -ez) / DEG2RAD;
+			if (sees || left > 0.5f) advance(w, fminf(SPEED * dt, left));
+			else s.hunting = false;
+			if (!sees && rand() % 500 == 0) s.hunting = false;
+		} else {
+			if (rand() % 400 == 0) s.yaw = (float)(rand() % 360);
+			advance(w, SPEED * dt);
 		}
 	}
 
 	float probe[3] = { s.pos[0], s.pos[1] + 0.35f, s.pos[2] };
 	float fy = worldRayDown(w, probe, 3.0f);
 	if (isfinite(fy)) s.pos[1] = fy;
-
-	if (!watched) s.yaw = atan2f(-(pv->pos[0] - s.pos[0]), -(pv->pos[2] - s.pos[2])) / DEG2RAD;
 
 	float moved = sqrtf((s.pos[0] - oldPos[0]) * (s.pos[0] - oldPos[0]) + (s.pos[2] - oldPos[1]) * (s.pos[2] - oldPos[1]));
 	float target = fminf(1.0f, moved / fmaxf(dt, 1e-3f) * 2.5f / 70.0f);
@@ -280,6 +262,7 @@ void npc173Draw(const C3D_Mtx* view, int uLoc, C3D_Tex* white)
 	if (!s.active || !s_meshOk) return;
 
 	worldDrawModel(&s_mesh, s.pos[0], s.pos[1], s.pos[2], s.yaw + 180, view, uLoc, white);
+	if (s.idle >= 2 && s_boxOk) worldDrawModel(&s_box, s.pos[0], s.pos[1], s.pos[2], s.yaw + 180, view, uLoc, white);
 }
 
 bool npc173Seen(void) { return s.seen; }
@@ -290,9 +273,27 @@ void npc173Place(const float pos[3], float yaw)
 	s.active = true;
 	memcpy(s.pos, pos, sizeof(s.pos));
 	s.yaw = yaw;
+	s.hunting = false;
 }
 
-void npc173SetIdle(bool idle) { s.idle = idle; }
+void npc173SetIdle(int idle) { s.idle = idle; }
+
+int npc173State(void) { return s.active ? s.idle : 3; }
+
+bool npc173Moving(void) { return s.active && s.soundVol > 0.02f; }
+
+void npc173Freeze(float seconds) { s.freeze = seconds; }
+
+void npc173Follow(const float target[3])
+{
+	float dx = target[0] - s.pos[0], dz = target[2] - s.pos[2], d = sqrtf(dx * dx + dz * dz);
+	if (d < 0.9f) return;
+	s.yaw = atan2f(-dx, -dz) / DEG2RAD;
+	float step = d > 6 ? d - 0.9f : fminf(d - 0.9f, 0.05f);
+	s.pos[0] += dx / d * step;
+	s.pos[2] += dz / d * step;
+	s.pos[1] = target[1];
+}
 
 void npc173GetPos(float out[3]) { memcpy(out, s.pos, sizeof(s.pos)); }
 
@@ -312,5 +313,6 @@ void npc173Restore(FILE* f)
 	fread(s.pos, sizeof(s.pos), 1, f);
 	fread(&s.yaw, sizeof(s.yaw), 1, f);
 	fread(&s.idle, sizeof(s.idle), 1, f);
+	s.hunting = false;
 	s.dragChan = -1;
 }

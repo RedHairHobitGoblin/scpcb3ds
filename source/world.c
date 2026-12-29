@@ -20,14 +20,15 @@
 
 #define DOOR_SPEED 140.0f
 #define BIGDOOR_SPEED 56.0f
+#define SAVED_CODE_MOD 10000
 
 enum {
 	MODEL_DOOR, MODEL_FRAME, MODEL_HEAVY1, MODEL_HEAVY2, MODEL_BUTTON, MODEL_BUTTONKEY, MODEL_BUTTONCODE,
-	MODEL_BUTTONSCANNER, MODEL_BIG1, MODEL_BIG2, MODEL_DOORCOLL, MODEL_COUNT
+	MODEL_BUTTONSCANNER, MODEL_BIG1, MODEL_BIG2, MODEL_DOORCOLL, MODEL_ELEVATOR, MODEL_COUNT
 };
 static const char* s_modelFiles[MODEL_COUNT] = {
 	"door", "doorframe", "heavydoor1", "heavydoor2", "button", "buttonkey", "buttoncode", "buttonscanner",
-	"bigdoor1", "bigdoor2", "doorcoll",
+	"bigdoor1", "bigdoor2", "doorcoll", "elevatordoor",
 };
 static Room s_models[MODEL_COUNT];
 
@@ -80,6 +81,7 @@ static void drawXform(Room* r, const Xform* xf, const C3D_Mtx* view, int uLoc, C
 }
 
 static Door* addDoor(World* w);
+static void defaultButtons(Door* d);
 
 int worldAddRoomDoor(World* w, int room, const float local[3], int angle, int type)
 {
@@ -93,6 +95,7 @@ int worldAddRoomDoor(World* w, int room, const float local[3], int angle, int ty
 	d->angle = (angle + w->map.rooms[room].angle) % 360;
 	d->type = type;
 	d->room = room;
+	defaultButtons(d);
 	return (int)(d - w->doors);
 }
 
@@ -106,6 +109,7 @@ int worldAddDoorAt(World* w, const float pos[3], int angle, int type, int room)
 	d->angle = ((angle % 360) + 360) % 360;
 	d->type = type;
 	d->room = room;
+	defaultButtons(d);
 	return (int)(d - w->doors);
 }
 
@@ -125,6 +129,30 @@ int worldAddExtra(World* w, Room* model, float x, float y, float z, float yawDeg
 }
 
 void worldClearExtras(World* w) { w->nextras = 0; }
+
+const char* worldTrigger(const World* w, const float pos[3])
+{
+	static struct { char room[24], name[24]; float lo[3], hi[3]; } trig[16];
+	static int n = -1;
+	if (n < 0) {
+		n = 0;
+		char line[256];
+		FILE* f = fopen("romfs:/ents.txt", "r");
+		while (f && n < 16 && fgets(line, sizeof(line), f))
+			if (sscanf(line, "T %23s %23s %f %f %f %f %f %f", trig[n].room, trig[n].name, &trig[n].lo[0], &trig[n].lo[1], &trig[n].lo[2],
+			           &trig[n].hi[0], &trig[n].hi[1], &trig[n].hi[2]) == 8) n++;
+		if (f) fclose(f);
+	}
+	int r = worldRoomIndexAt(w, pos);
+	if (r < 0) return "";
+	float l[3];
+	worldWorldToRoom(w, r, pos, l);
+	for (int i = 0; i < n; i++)
+		if (!strcmp(w->tpl[w->map.rooms[r].tpl].info.name, trig[i].room) && l[0] > trig[i].lo[0] && l[0] < trig[i].hi[0] && l[1] > trig[i].lo[1] &&
+		    l[1] < trig[i].hi[1] && l[2] > trig[i].lo[2] && l[2] < trig[i].hi[2])
+			return trig[i].name;
+	return "";
+}
 
 int worldAreaAt(const World* w, const float p[3])
 {
@@ -193,6 +221,21 @@ void worldDrawModel(Room* model, float x, float y, float z, float yawDeg, const 
 	drawXform(model, &xf, view, uLoc, white, false);
 }
 
+void worldDrawModelRot(Room* model, const float pos[3], float yaw, float pitch, float roll, float scale, const C3D_Mtx* view, int uLoc,
+                       C3D_Tex* white)
+{
+	C3D_Mtx mv;
+	Mtx_Copy(&mv, view);
+	Mtx_Translate(&mv, pos[0], pos[1], pos[2], true);
+	Mtx_RotateY(&mv, yaw * DEG2RAD, true);
+	Mtx_RotateX(&mv, -pitch * DEG2RAD, true);
+	Mtx_RotateZ(&mv, roll * DEG2RAD, true);
+	if (scale != 1.0f) Mtx_Scale(&mv, scale, scale, scale);
+	C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, uLoc, &mv);
+	roomDraw(model, white, false);
+	roomDraw(model, white, true);
+}
+
 void worldDrawModelEx(Room* model, float x, float y, float z, float yawDeg, float pitchDeg, float scale,
                       const C3D_Mtx* view, int uLoc, C3D_Tex* white)
 {
@@ -207,24 +250,28 @@ void worldDrawModelEx(Room* model, float x, float y, float z, float yawDeg, floa
 	roomDraw(model, white, true);
 }
 
+static bool parseButton(const char* f, float out[4])
+{
+	return f[0] != '-' || f[1] ? sscanf(f, "%f,%f,%f,%f", &out[0], &out[1], &out[2], &out[3]) == 4 : false;
+}
+
 static void loadFill(World* w)
 {
 	FILE* f = fopen("romfs:/fill.txt", "r");
 	if (!f) return;
 	char line[256];
 	while (w->nfill < MAX_FILL && fgets(line, sizeof(line), f)) {
-		if (line[0] != 'D') continue;
+		if (line[0] != 'D') break;
 		FillDoor* d = &w->fill[w->nfill];
-		char code[16];
-		d->noButtons = 0;
-		d->roomDoor = -1;
-		int n = sscanf(line, "D\t%31[^\t]\t%f\t%f\t%f\t%d\t%d\t%d\t%d\t%d\t%15s\t%d\t%d", d->room, &d->x, &d->y,
-		               &d->z, &d->angle, &d->open, &d->big, &d->keycard, &d->locked, code, &d->noButtons,
-		               &d->roomDoor);
-		if (n >= 10) {
-			snprintf(d->code, sizeof(d->code), "%.7s", strcmp(code, "-") ? code : "");
-			w->nfill++;
-		}
+		char code[16], b0[48], b1[48];
+		if (sscanf(line, "D\t%31[^\t]\t%d\t%f\t%f\t%f\t%d\t%d\t%d\t%d\t%d\t%15s\t%d\t%d\t%d\t%d\t%47s\t%47s", d->room,
+		           &d->variant, &d->x, &d->y, &d->z, &d->angle, &d->open, &d->big, &d->keycard, &d->locked, code,
+		           &d->roomDoor, &d->autoClose, &d->linked, &d->timer, b0, b1) != 17)
+			continue;
+		snprintf(d->code, sizeof(d->code), "%.7s", strcmp(code, "-") ? code : "");
+		d->hasButton[0] = parseButton(b0, d->button[0]);
+		d->hasButton[1] = parseButton(b1, d->button[1]);
+		w->nfill++;
 	}
 	fclose(f);
 }
@@ -237,8 +284,9 @@ bool worldLoadTemplates(World* w)
 	char line[160];
 	while (w->ntpl < MAX_TEMPLATES && fgets(line, sizeof(line), f)) {
 		RoomTemplateInfo* t = &w->tpl[w->ntpl].info;
-		if (sscanf(line, "%31s %d %d %d %d %d %d %d %d %31s", t->key, &t->shape, &t->commonness,
-		           &t->zones[0], &t->zones[1], &t->zones[2], &t->zones[3], &t->zones[4], &t->large, t->name) == 10)
+		if (sscanf(line, "%31s %d %d %d %d %d %d %d %d %31s %f %f %f %f %f %f", t->key, &t->shape, &t->commonness,
+		           &t->zones[0], &t->zones[1], &t->zones[2], &t->zones[3], &t->zones[4], &t->large, t->name,
+		           &t->lo[0], &t->lo[1], &t->lo[2], &t->hi[0], &t->hi[1], &t->hi[2]) == 16)
 			w->ntpl++;
 	}
 	fclose(f);
@@ -277,8 +325,32 @@ static Door* addDoor(World* w)
 	memset(d, 0, sizeof(*d));
 	d->room = -1;
 	d->roomDoor = -1;
+	d->linked = -1;
+	d->mtfClose = true;
 	return d;
 }
+
+static void defaultButtons(Door* d)
+{
+	Xform frame = { d->x, d->y, d->z, d->angle * DEG2RAD, 0 };
+	for (int i = 0; i < 2; i++) {
+		float side = i == 0 ? 1.0f : -1.0f, yaw, local[3] = { 0.6f * side, 0.7f, 0.1f * side };
+		if (d->type == DOOR_BIG) {
+			local[0] = -432.0f * ROOM_SCALE * side;
+			local[2] = -192.0f * ROOM_SCALE * side;
+			yaw = i == 0 ? 90.0f : 270.0f;
+		} else {
+			yaw = i == 0 ? 0.0f : 180.0f;
+		}
+		toWorld(&frame, local, d->button[i]);
+		d->button[i][3] = d->angle + yaw;
+		d->hasButton[i] = true;
+	}
+}
+
+void worldDoorNoButtons(Door* d) { d->hasButton[0] = d->hasButton[1] = false; }
+
+int worldRoomVariant(const World* w, int room) { return ((w->seed * 2654435761u + room * 40503u) >> 13) & 3; }
 
 void worldGenerate(World* w, uint32_t seed, bool intro)
 {
@@ -291,7 +363,14 @@ void worldGenerate(World* w, uint32_t seed, bool intro)
 	static RoomTemplateInfo infos[MAX_TEMPLATES];
 	for (int i = 0; i < w->ntpl; i++) infos[i] = w->tpl[i].info;
 	w->seed = seed;
+	memset(w->found, 0, sizeof(w->found));
 	generateMap(&w->map, infos, w->ntpl, seed);
+	uint32_t digits = seed ^ 0x5bd1e995u;
+	w->accessCode = 0;
+	for (int i = 0; i < 4; i++) {
+		digits = digits * 1103515245u + 12345u;
+		w->accessCode = w->accessCode * 10 + 1 + ((digits >> 16) % 9);
+	}
 
 	w->introRoom = -1;
 	w->introActive = false;
@@ -328,14 +407,17 @@ void worldGenerate(World* w, uint32_t seed, bool intro)
 		d->type = p->type == 2 ? DOOR_HEAVY : DOOR_NORMAL;
 		d->open = p->open;
 		d->openstate = p->open ? 180.0f : 0.0f;
+		d->autoClose = p->open && d->type == DOOR_NORMAL && rand() % 8 == 0;
+		defaultButtons(d);
 	}
 
 	for (int r = 0; r < w->map.nrooms; r++) {
 		const MapRoomPlacement* mr = &w->map.rooms[r];
 		const char* name = w->tpl[mr->tpl].info.name;
+		int first = w->ndoors, variant = worldRoomVariant(w, r);
 		for (int i = 0; i < w->nfill; i++) {
 			const FillDoor* fd = &w->fill[i];
-			if (strcmp(fd->room, name) != 0) continue;
+			if (strcmp(fd->room, name) != 0 || (fd->variant >= 0 && fd->variant != variant)) continue;
 			Door* d = addDoor(w);
 			if (!d) break;
 			float local[3] = { fd->x, fd->y, fd->z }, wp[3];
@@ -344,15 +426,29 @@ void worldGenerate(World* w, uint32_t seed, bool intro)
 			d->y = wp[1];
 			d->z = wp[2];
 			d->angle = (fd->angle + mr->angle) % 360;
-			d->type = fd->big == 1 ? DOOR_BIG : (fd->big == 2 ? DOOR_HEAVY : DOOR_NORMAL);
+			d->type = fd->big >= 1 && fd->big <= 3 ? fd->big : DOOR_NORMAL;
 			d->keycard = fd->keycard;
 			d->locked = fd->locked;
-			snprintf(d->code, sizeof(d->code), "%s", fd->code);
+			if (!strcmp(fd->code, "ACCESS")) {
+				snprintf(d->code, sizeof(d->code), "%d", w->accessCode);
+			} else if (!strcmp(fd->code, "ACCESS3")) {
+				int c = (w->accessCode * 3) % SAVED_CODE_MOD;
+				snprintf(d->code, sizeof(d->code), "%d", c < 1000 ? c + 1000 : c);
+			} else {
+				snprintf(d->code, sizeof(d->code), "%s", fd->code);
+			}
 			d->open = fd->open;
-			d->noButtons = fd->noButtons;
+			d->autoClose = fd->autoClose > 0 || (fd->autoClose < 0 && rand() % 8 == 0);
+			d->timer = fd->timer;
+			d->linked = fd->linked >= 0 ? first + fd->linked : -1;
 			d->roomDoor = fd->roomDoor;
 			d->openstate = fd->open ? 180.0f : 0.0f;
 			d->room = r;
+			for (int b = 0; b < 2; b++) {
+				d->hasButton[b] = fd->hasButton[b];
+				worldRoomToWorld(w, r, fd->button[b], d->button[b]);
+				d->button[b][3] = fd->button[b][3] + mr->angle;
+			}
 		}
 	}
 }
@@ -425,8 +521,12 @@ int worldAddOffGridRoom(World* w, const char* name, int gx, int gy, float y, int
 	return -1;
 }
 
+static float s_deepAt[3];
+static int s_deepRoom = -1;
+
 void worldStream(World* w, const float pos[3])
 {
+	s_deepAt[1] = INFINITY;
 	s_viewX = pos[0];
 	s_viewY = pos[1];
 	s_viewZ = pos[2];
@@ -455,6 +555,7 @@ static float doorSlide(const Door* d, int panel)
 	switch (d->type) {
 	case DOOR_BIG: return k * (panel == 0 ? 0.398f : -0.398f);
 	case DOOR_HEAVY: return k * (panel == 0 ? 0.337f : 0.239f);
+	case DOOR_ELEVATOR: return k * 0.177f;
 	default: return k * 0.358f;
 	}
 }
@@ -474,8 +575,8 @@ static void doorParts(const Door* d, Xform parts[3], int models[3])
 		models[2] = MODEL_BIG2;
 	} else {
 		parts[2].angle = a + (float)M_PI;
-		models[1] = d->type == DOOR_HEAVY ? MODEL_HEAVY1 : MODEL_DOOR;
-		models[2] = d->type == DOOR_HEAVY ? MODEL_HEAVY2 : MODEL_DOOR;
+		models[1] = d->type == DOOR_HEAVY ? MODEL_HEAVY1 : d->type == DOOR_ELEVATOR ? MODEL_ELEVATOR : MODEL_DOOR;
+		models[2] = d->type == DOOR_HEAVY ? MODEL_HEAVY2 : d->type == DOOR_ELEVATOR ? MODEL_ELEVATOR : MODEL_DOOR;
 	}
 }
 
@@ -489,23 +590,7 @@ static int buttonModel(const Door* d)
 
 static void buttonXform(const Door* d, int i, Xform* out)
 {
-
-	Xform frame = { d->x, d->y, d->z, d->angle * DEG2RAD, 0 };
-	float local[3];
-	float yaw;
-	if (d->type == DOOR_BIG) {
-		local[0] = i == 0 ? -432.0f * ROOM_SCALE : 432.0f * ROOM_SCALE;
-		local[2] = i == 0 ? -192.0f * ROOM_SCALE : 192.0f * ROOM_SCALE;
-		yaw = i == 0 ? 90.0f : 270.0f;
-	} else {
-		local[0] = i == 0 ? 0.6f : -0.6f;
-		local[2] = i == 0 ? 0.1f : -0.1f;
-		yaw = i == 0 ? 0.0f : 180.0f;
-	}
-	local[1] = 0.7f;
-	float wp[3];
-	toWorld(&frame, local, wp);
-	Xform b = { wp[0], wp[1], wp[2], frame.angle + yaw * DEG2RAD, 0 };
+	Xform b = { d->button[i][0], d->button[i][1], d->button[i][2], d->button[i][3] * DEG2RAD, 0 };
 	*out = b;
 }
 
@@ -520,6 +605,9 @@ static void doorSound(const Door* d, bool opening)
 	case DOOR_HEAVY:
 		snprintf(name, sizeof(name), "door/door2%s%d", opening ? "open" : "close", rand() % 3 + 1);
 		break;
+	case DOOR_ELEVATOR:
+		snprintf(name, sizeof(name), "door/elevator%s%d", opening ? "open" : "close", rand() % 3 + 1);
+		break;
 	default:
 		snprintf(name, sizeof(name), "door/door%s%d", opening ? "open" : "close", rand() % 3 + 1);
 		break;
@@ -527,44 +615,78 @@ static void doorSound(const Door* d, bool opening)
 	sfxPlay3D(name, pos, 10.0f, 1.0f);
 }
 
+void worldSetDoor(World* w, int door, bool open, bool sound)
+{
+	if (door < 0 || door >= w->ndoors) return;
+	Door* d = &w->doors[door];
+	if (d->open == open) return;
+	d->open = open;
+	if (open) d->timerstate = d->timer;
+	if (sound) doorSound(d, open);
+}
+
 void worldToggleDoor(World* w, int door)
 {
 	if (door < 0 || door >= w->ndoors) return;
 	Door* d = &w->doors[door];
-	d->open = !d->open;
-	doorSound(d, d->open);
+	if (d->linked >= 0 && d->linked < w->ndoors) worldSetDoor(w, d->linked, !w->doors[d->linked].open, false);
+	worldSetDoor(w, door, !d->open, true);
 }
 
 bool worldDoorPassable(const World* w, int door) { return w->doors[door].openstate >= 179.0f; }
 
-void worldUpdateDoors(World* w, float dt)
+void worldUpdateDoors(World* w, const float player[3], bool remoteOn, bool ring714, float dt)
 {
 	for (int i = 0; i < w->ndoors; i++) {
 		Door* d = &w->doors[i];
-		float speed = d->type == DOOR_BIG ? BIGDOOR_SPEED : DOOR_SPEED;
-		if (d->open) d->openstate = fminf(180.0f, d->openstate + speed * dt);
-		else d->openstate = fmaxf(0.0f, d->openstate - speed * dt);
+		float speed = (d->type == DOOR_BIG ? BIGDOOR_SPEED : DOOR_SPEED) * (d->fast ? 2.0f : 1.0f);
+		if (!d->open) {
+			d->openstate = fmaxf(0.0f, d->openstate - speed * dt);
+			if (d->openstate == 0) d->fast = false;
+			continue;
+		}
+		if (d->openstate < 180.0f) {
+			d->openstate = fminf(180.0f, d->openstate + speed * dt);
+			continue;
+		}
+		d->fast = false;
+		float pos[3] = { d->x, d->y, d->z };
+		if (d->timerstate > 0) {
+			float before = d->timerstate;
+			d->timerstate = fmaxf(0, d->timerstate - dt * 70.0f);
+			if (before > 110 && d->timerstate <= 110) sfxPlay3D("room/lockroomsiren", pos, 10.0f, 1.0f);
+			if (d->timerstate == 0) worldSetDoor(w, i, false, true);
+		}
+		if (d->autoClose && remoteOn) {
+			float dx = d->x - player[0], dy = d->y - player[1], dz = d->z - player[2];
+			if (dx * dx + dy * dy + dz * dz < 2.1f * 2.1f) {
+				if (!ring714) sfxPlay("horror/horror7", 1.0f);
+				worldSetDoor(w, i, false, true);
+				d->autoClose = false;
+			}
+		}
 	}
 }
 
-int worldUsableDoor(const World* w, const float pos[3], float yaw)
+int worldUsableDoor(World* w, const float pos[3], float yaw)
 {
 	float fx = sinf(yaw * DEG2RAD), fz = -cosf(yaw * DEG2RAD);
 	int best = -1;
 	float bestDist = 0.8f;
 	for (int i = 0; i < w->ndoors; i++) {
-		const Door* d = &w->doors[i];
-		if (fabsf(d->x - pos[0]) > 3.0f || fabsf(d->z - pos[2]) > 3.0f || fabsf(d->y - pos[1]) > 2.0f) continue;
-		if (d->noButtons || (d->openstate > 0.0f && d->openstate < 180.0f)) continue;
+		Door* d = &w->doors[i];
+		if (d->openstate > 0.0f && d->openstate < 180.0f) continue;
+		if ((d->room >= 0 && d->room == w->introRoom) != w->introActive) continue;
 		for (int b = 0; b < 2; b++) {
-			Xform bx;
-			buttonXform(d, b, &bx);
-			float dx = bx.x - pos[0], dz = bx.z - pos[2];
+			if (!d->hasButton[b]) continue;
+			float dx = d->button[b][0] - pos[0], dz = d->button[b][2] - pos[2];
+			if (fabsf(dx) > 1.0f || fabsf(dz) > 1.0f || fabsf(d->button[b][1] - pos[1]) > 1.6f) continue;
 			float dist = sqrtf(dx * dx + dz * dz);
-			if (dist >= bestDist || dist < 1e-3f) continue;
-			if ((dx * fx + dz * fz) / dist < 0.4f) continue;
+			if (dist >= bestDist) continue;
+			if (dist > 0.15f && (dx * fx + dz * fz) / dist < 0.4f) continue;
 			best = i;
 			bestDist = dist;
+			d->pressedButton = b;
 		}
 	}
 	return best;
@@ -577,9 +699,24 @@ const char* worldUseDoor(World* w, int door, const char* held, bool* consumed)
 	if (door < 0 || door >= w->ndoors) return NULL;
 	Door* d = &w->doors[door];
 	if (d->elevator) {
+		static int spam;
 		d->pressed = true;
 		sfxPlay("interact/button", 1.0f);
-		return NULL;
+		if (!d->locked) return NULL;
+		sfxPlay("interact/button2", 1.0f);
+		if (d->elevator == 1) {
+			spam = 0;
+			return "You called the elevator.";
+		}
+		if (d->elevator == 3) return "The elevator is already on this floor.";
+		if (spam++ > 0) {
+			switch (rand() % 10) {
+			case 0: return "Stop spamming the button.";
+			case 1: return "Pressing it harder does not make the elevator come faster.";
+			case 2: return "If you continue pressing this button I will generate a Memory Access Violation.";
+			}
+		}
+		return "You already called the elevator.";
 	}
 	if (d->keycard > 0) {
 		int level = -1;
@@ -615,7 +752,8 @@ const char* worldUseDoor(World* w, int door, const char* held, bool* consumed)
 	}
 	if (d->locked) {
 		sfxPlay("interact/button2", 1.0f);
-		return "The door appears to be locked.";
+		if (d->room >= 0 && !strcmp(w->tpl[w->map.rooms[d->room].tpl].info.name, "room2elevator")) return "The elevator appears to be broken.";
+		return d->open ? "You pushed the button but nothing happened." : "The door appears to be locked.";
 	}
 	if (d->code[0]) return NULL;
 	sfxPlay("interact/button", 1.0f);
@@ -690,7 +828,7 @@ float worldRayDown(const World* w, const float pos[3], float maxDrop)
 		Xform xf = roomXform(r);
 		float l[3];
 		toLocal(&xf, pos, l);
-		float y = roomRayDown(&rt->room, l, maxDrop);
+		float y = roomRayDown(&rt->room, l, maxDrop) + r->y;
 		if (y > best) best = y;
 	}
 	for (int i = 0; i < w->nextras; i++) {
@@ -703,6 +841,30 @@ float worldRayDown(const World* w, const float pos[3], float maxDrop)
 		if (isfinite(y) && y + e->y > best) best = y + e->y;
 	}
 	return best;
+}
+
+bool worldFloorMetal(const World* w, const float pos[3])
+{
+	int gx, gy;
+	worldCell(pos, &gx, &gy);
+	if (worldAreaAt(w, pos) >= 0) return true;
+	float best = -INFINITY;
+	bool metal = false;
+	for (int i = 0; i < w->map.nrooms; i++) {
+		const MapRoomPlacement* r = &w->map.rooms[i];
+		const RoomTemplate* rt = &w->tpl[r->tpl];
+		if (!rt->loaded || !roomNear(w, i, gx, gy, 1)) continue;
+		Xform xf = roomXform(r);
+		float l[3];
+		toLocal(&xf, pos, l);
+		bool m = false;
+		float y = roomFloor(&rt->room, l, 1.0f, &m) + r->y;
+		if (y > best) {
+			best = y;
+			metal = m;
+		}
+	}
+	return metal;
 }
 
 int g_losReason;
@@ -844,7 +1006,8 @@ void worldDraw(World* w, const C3D_Mtx* view, int uLoc, const float cam[3], floa
 			doorParts(d, parts, models);
 			for (int p = 0; p < 3; p++) drawXform(&s_models[models[p]], &parts[p], view, uLoc, white, false);
 			int bm = buttonModel(d);
-			for (int b = 0; b < 2 && !d->noButtons; b++) {
+			for (int b = 0; b < 2; b++) {
+				if (!d->hasButton[b]) continue;
 				Xform bx;
 				buttonXform(d, b, &bx);
 				drawXform(&s_models[bm], &bx, view, uLoc, white, false);
@@ -890,10 +1053,12 @@ int worldRoomIndexAt(const World* w, const float pos[3])
 		const RoomTemplate* rt = &w->tpl[w->map.rooms[r].tpl];
 		float ry = pos[1] - w->map.rooms[r].y;
 		if (fabsf(ry) > 60.0f || (rt->loaded && (ry < rt->room.minY - 2.0f || ry > rt->room.maxY + 2.0f))) r = -1;
+		else if (fabsf(ry) < 6.0f) return r;
 	}
-	if (r >= 0) return r;
 
-	float best = 1e9f;
+	if (!memcmp(pos, s_deepAt, sizeof(s_deepAt))) return s_deepRoom;
+	float best = 1e9f, floor = -INFINITY;
+	int standing = -1, grid = r;
 	for (int i = 0; i < w->map.nrooms; i++) {
 		const MapRoomPlacement* mr = &w->map.rooms[i];
 		const RoomTemplate* rt = &w->tpl[mr->tpl];
@@ -903,12 +1068,26 @@ int worldRoomIndexAt(const World* w, const float pos[3])
 		float d = sqrtf((pos[0] - cx) * (pos[0] - cx) + (pos[2] - cz) * (pos[2] - cz));
 		float reach = rt->room.radius;
 		float ry = pos[1] - mr->y;
-		if (d < reach && d < best && ry > rt->room.minY - 2.0f && ry < rt->room.maxY + 2.0f) {
+		if (d >= reach || ry <= rt->room.minY - 2.0f || ry >= rt->room.maxY + 2.0f) continue;
+		Xform xf = roomXform(mr);
+		float l[3];
+		toLocal(&xf, pos, l);
+		float y = roomRayDown(&rt->room, l, 4.0f) + mr->y;
+		if (y > floor) {
+			floor = y;
+			standing = i;
+		} else if (i == s_deepRoom && standing < 0) {
+			best = -1;
+			r = i;
+		}
+		if (d < best && grid < 0) {
 			best = d;
 			r = i;
 		}
 	}
-	return r;
+	if (standing >= 0) r = standing;
+	memcpy(s_deepAt, pos, sizeof(s_deepAt));
+	return s_deepRoom = r;
 }
 
 const char* worldRoomAt(const World* w, const float pos[3])
@@ -930,7 +1109,7 @@ int worldLoadedCount(const World* w)
 	return n;
 }
 
-bool worldDoorOpenable(const Door* d) { return !d->locked && d->keycard == 0 && d->code[0] == 0 && !d->noButtons; }
+bool worldDoorOpenable(const Door* d) { return !d->locked && d->keycard == 0 && d->code[0] == 0 && (d->hasButton[0] || d->hasButton[1]); }
 
 int worldBoundaryDoor(const World* w, int ax, int ay, int bx, int by)
 {
@@ -980,14 +1159,26 @@ void worldSave(const World* w, FILE* f)
 	fwrite(&w->seed, sizeof(w->seed), 1, f);
 	fwrite(&w->ndoors, sizeof(w->ndoors), 1, f);
 	fwrite(w->doors, sizeof(Door), w->ndoors, f);
+	fwrite(w->found, sizeof(w->found), 1, f);
 }
 
 bool worldRestoreDoors(World* w, FILE* f)
 {
 	int n;
 	if (fread(&n, sizeof(n), 1, f) != 1 || n < 0 || n > MAX_DOORS) return false;
-	if ((int)fread(w->doors, sizeof(Door), n, f) != n) return false;
+	if ((int)fread(w->doors, sizeof(Door), n, f) != n || fread(w->found, sizeof(w->found), 1, f) != 1) return false;
 	w->ndoors = n;
 	for (int i = 0; i < n; i++) w->doors[i].pressed = false;
 	return true;
+}
+
+bool worldRoomPoint(const World* w, const char* room, float x, float y, float z, float out[3])
+{
+	for (int r = 0; r < w->map.nrooms; r++) {
+		if (strcmp(w->tpl[w->map.rooms[r].tpl].info.name, room)) continue;
+		float l[3] = { x * 8 / 2048, y * 8 / 2048, -z * 8 / 2048 };
+		worldRoomToWorld(w, r, l, out);
+		return true;
+	}
+	return false;
 }

@@ -32,6 +32,7 @@ typedef struct {
 	int ntri;
 	int nsightTri;
 	float* tris;
+	uint8_t* metal;
 	float minX, minZ;
 	int gridW, gridH;
 	uint32_t* cellStart;
@@ -52,3 +53,7 @@ C3D_Tex* roomAcquireTexture(const char* key, bool lightmap);
 void roomReleaseTexture(C3D_Tex* tex);
 
 void roomSetFogColor(u8 r, u8 g, u8 b);
+void roomFogEnv(C3D_TexEnv* env);
+void roomSetTint(const float rgb[3]);
+void roomSetAmbient(int level);
+bool textureLoad(C3D_Tex* tex, const char* path, bool repeat);

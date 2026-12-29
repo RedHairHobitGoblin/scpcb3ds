@@ -8,19 +8,17 @@ typedef struct {
 	float* yaw;
 	float* pitch;
 	float* blinkTimer;
-	float* fade;
 	bool* frozen;
-	bool eyesClosed;
+	bool holding;
 	const float* eye;
 } IntroPlayer;
 
 void introStart(World* w, IntroPlayer* p);
-
 const char* introUpdate(World* w, IntroPlayer* p, float dt);
 bool introRunning(void);
+bool introHover(void);
+bool introInteract(World* w);
+float introPace(const float pos[3]);
+const char* introMusic(void);
 
-void introFinish(World* w, IntroPlayer* p);
-
-void introDebugToChamber(World* w, IntroPlayer* p);
-
-void introDebugFollow(World* w, IntroPlayer* p, char* out, int size);
+void introDebugSkip(World* w, IntroPlayer* p, int part);

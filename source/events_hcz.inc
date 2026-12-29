@@ -37,7 +37,8 @@ static const struct {
 	{ "room2sl", 0, -49, 689, 912, 0, -180, 10, 1 },
 };
 
-static Room s_leverBase, s_leverHandle, s_lid008, s_cage106, s_button, s_box012, s_comp012, s_pc079;
+static Room s_leverBase, s_leverHandle, s_lid008, s_cage106, s_button, s_box012, s_comp012, s_pc079, s_door1123, s_frame1123;
+static float s_1123Doors[3] = { 10, 90, 0 };
 
 static void leversInit(const World* w)
 {
@@ -81,6 +82,16 @@ static void leverLock(int room, int k, bool locked)
 }
 
 static float aimAt(const EvPlayer* p, const float target[3], float reach);
+
+static bool checkpointLocked(const World* w, int room)
+{
+	bool second = !strcmp(roomName(w, room), "checkpoint2");
+	for (int i = 0; i < s_nevents; i++) {
+		if (strcmp(defName(&s_events[i]), second ? "008" : "room2sl")) continue;
+		return second ? s_events[i].state < 2 : leverOn(s_events[i].room, 0);
+	}
+	return false;
+}
 
 static void leversUpdate(const EvPlayer* p)
 {
@@ -289,6 +300,7 @@ static const char* ev008(World* w, Event* e, EvPlayer* p, float dt)
 		return NULL;
 	}
 	float ry = w->map.rooms[e->room].y;
+	achvGive(ACHV_008);
 	if (e->state == 0) {
 		if (!npc173IsIdle() && npc173Distance() > 15.0f) {
 			float s[3] = { o3[0], ry, o3[2] };
@@ -341,6 +353,8 @@ static const char* ev008(World* w, Event* e, EvPlayer* p, float dt)
 	return NULL;
 }
 
+static int s_infectNpc = -1;
+
 bool eventsInfectScene(World* w, float pos[3], float* yaw)
 {
 	int r = findRoom(w, "008");
@@ -350,7 +364,8 @@ bool eventsInfectScene(World* w, float pos[3], float* yaw)
 	pos[1] = w->map.rooms[r].y + 0.32f;
 	pos[2] = o7[2];
 	float d[3] = { o6[0], w->map.rooms[r].y, o6[2] };
-	Npc* n = npcGet(npcSpawn(NPC_CLASSD, d, yawTo(d, pos)));
+	s_infectNpc = npcSpawn(NPC_CLASSD, d, yawTo(d, pos));
+	Npc* n = npcGet(s_infectNpc);
 	if (n) {
 		n->scripted = true;
 		n->frame = 357;
@@ -358,6 +373,23 @@ bool eventsInfectScene(World* w, float pos[3], float* yaw)
 	*yaw = atan2f(o6[0] - pos[0], -(o6[2] - pos[2])) / DEG2RAD;
 	sfxPlay("scp/008/killscientist1", 1.0f);
 	return true;
+}
+
+bool eventsInfectTarget(float out[3])
+{
+	const Npc* n = npcGet(s_infectNpc);
+	if (!n || n->type != NPC_CLASSD) return false;
+	memcpy(out, n->pos, sizeof(n->pos));
+	return true;
+}
+
+void eventsInfectKill(World* w)
+{
+	Npc* n = npcGet(s_infectNpc);
+	if (!n || n->type != NPC_CLASSD) return;
+	n->dead = true;
+	fxFloorDecal(w, DECAL_BLOOD_POOL, n->pos, 0.5f);
+	s_infectNpc = -1;
 }
 
 static const char* evRoom2tesla(World* w, Event* e, EvPlayer* p, float dt)
@@ -417,6 +449,7 @@ static const char* evRoom2tesla(World* w, Event* e, EvPlayer* p, float dt)
 								o->state = 0;
 								o->hidden = true;
 								o->timer = 70 * 60 * (10 + rand() % 4);
+								achvGive(ACHV_TESLA);
 								sfxStop(o->chan);
 								o->chan = -1;
 								break;
@@ -509,7 +542,7 @@ static const char* evRoom2nuke(World* w, Event* e, EvPlayer* p, float dt)
 {
 	if (e->state3 == 0) {
 		float o[3];
-		if (eventsRoomObject(w, e->room, 6, o)) spawnBody(w, NPC_CLASSD, o, (float)w->map.rooms[e->room].angle + 90, 40);
+		if (eventsRoomObject(w, e->room, 6, o)) npcSetLook(npcGet(spawnBody(w, NPC_CLASSD, o, (float)w->map.rooms[e->room].angle + 90, 40)), LOOK_BODY2);
 		e->state3 = 1;
 	}
 	if (!inRoom(w, e, p)) return NULL;
@@ -517,6 +550,60 @@ static const char* evRoom2nuke(World* w, Event* e, EvPlayer* p, float dt)
 	if (eventsRoomObject(w, e->room, 4, c1) && eventsRoomObject(w, e->room, 5, c2))
 		elevator(w, e, worldRoomDoor(w, e->room, 0), worldRoomDoor(w, e->room, 1), c1, c2, &e->state2, p, dt);
 	s_nukeOn = leverOn(e->room, 0);
+	return NULL;
+}
+
+static const char* turnPlayer(World* w, Event* e, float o[13][3], EvPlayer* p, float dt)
+{
+	g_wear.infect = 0;
+	if (e->state > -70 * 4) {
+		sfxStop(e->chan);
+		e->chan = -1;
+		if (g_body.fallTimer >= 0) bodyFall();
+		if (g_body.fallTimer >= -230) return NULL;
+		g_body.fallTimer = -231;
+		*p->blinkTimer = 0;
+		e->state -= FRAMES(dt);
+		if (e->state > -70 * 4) return NULL;
+		g_body.fallTimer = 0;
+		*p->blinkTimer = -10;
+		roomCentre(w, e->room, p->pos);
+		p->pos[1] = o[5][1] + 0.2f;
+		worldStream(w, p->pos);
+		for (int i = 0; i < MAX_NPCS; i++) {
+			Npc* n = npcGet(i);
+			if (!n || (n->type != NPC_ZOMBIE && n->type != NPC_049)) continue;
+			memcpy(n->pos, n->type == NPC_049 ? o[0] : o[4], sizeof(n->pos));
+			n->scripted = n->hidden = n->type == NPC_049;
+			n->state = 4;
+		}
+		float yaw = yawTo(o[5], p->pos), a = yaw * DEG2RAD;
+		for (int k = 0; k < 3; k++) {
+			static const float side[3] = { 0, 0.5f, -0.65f };
+			float ahead = k ? 0 : 0.1f, at[3] = { o[5][0] + cosf(a) * side[k] - sinf(a) * ahead, o[5][1], o[5][2] - sinf(a) * side[k] - cosf(a) * ahead };
+			e->npc[1 + k] = npcSpawn(NPC_MTF, at, yaw);
+			Npc* m = npcGet(e->npc[1 + k]);
+			if (!m) continue;
+			m->state = 6;
+			m->reload = 6 * 70 + (k ? frand(15, 30) : 0);
+			npcSnapToFloor(w, m);
+		}
+		sfxPlay("character/mtf/049/player0492_1", 1.0f);
+		g_body.zombie = true;
+		return NULL;
+	}
+	g_body.blurTimer = 800;
+	g_body.forceMove = 0.5f;
+	g_body.forceAngle = 0;
+	*p->injuries = fmaxf(2, *p->injuries);
+	g_player.bloodloss = 0;
+	Npc* m = npcGet(e->npc[1]);
+	if (m) {
+		float dx = m->pos[0] - p->pos[0], dz = m->pos[2] - p->pos[2];
+		*p->yaw = atan2f(dx, -dz) / DEG2RAD;
+		*p->pitch = atan2f(m->pos[1] + 0.5f - p->eye[1], hypotf(dx, dz)) / DEG2RAD;
+	}
+	if (!sfxPlaying(e->chan)) e->chan = sfxPlay("scp/049/0492breath", 1.0f);
 	return NULL;
 }
 
@@ -532,6 +619,7 @@ static const char* evRoom049(World* w, Event* e, EvPlayer* p, float dt)
 	int door[7];
 	for (int i = 0; i < 7; i++) door[i] = worldRoomDoor(w, e->room, i);
 	float ry = w->map.rooms[e->room].y;
+	if (e->state < 0) return turnPlayer(w, e, o, p, dt);
 
 	if (!inRoom(w, e, p) || p->pos[1] > ry - 2848 * RSC) {
 		elevator(w, e, door[0], door[1], o[0], o[1], &e->state2, p, dt);
@@ -572,11 +660,11 @@ static const char* evRoom049(World* w, Event* e, EvPlayer* p, float dt)
 	bool gen = leverOn(e->room, 1);
 	if (door[1] >= 0) {
 		w->doors[door[1]].locked = true;
-		w->doors[door[1]].elevator = false;
+		w->doors[door[1]].elevator = 0;
 	}
 	if (door[3] >= 0) {
 		w->doors[door[3]].locked = true;
-		w->doors[door[3]].elevator = false;
+		w->doors[door[3]].elevator = 0;
 	}
 	if (gen != (e->state4 != 0)) sfxPlay(gen ? "room/tesla/powerup" : "general/lightswitch", 1.0f);
 	e->state4 = gen;
@@ -618,10 +706,12 @@ static const char* evRoom049(World* w, Event* e, EvPlayer* p, float dt)
 				playAt("general/elevator/beep", o[i], 4.0f);
 				if (!w->doors[door[i]].open) worldToggleDoor(w, door[i]);
 				if (w->doors[door[i - 1]].open) worldToggleDoor(w, door[i - 1]);
-				sfxPlay3D("scp/049/detectedinchamber", s049->pos, 10.0f, 1.0f);
+				s049->chan2 = sfxPlay3D("scp/049/detectedinchamber", s049->pos, 10.0f, 1.0f);
 				s049->scripted = false;
 				s049->hidden = false;
 				s049->state = 2;
+				s049->state2 = s049->timer = 0;
+				s049->state3 = 2;
 				s049->placed = true;
 			}
 		}
@@ -651,6 +741,62 @@ static const char* evRoom049(World* w, Event* e, EvPlayer* p, float dt)
 
 static void lcz2Draw(const World* w, const Event* e, const C3D_Mtx* view, int uLoc, C3D_Tex* white, const float cam[3]);
 static void forestDraw(const World* w, const Event* e, const C3D_Mtx* view, int uLoc, C3D_Tex* white, const float cam[3]);
+static Room s_fan;
+static void gatesDraw(const World* w, const Event* e, const C3D_Mtx* view, int uLoc, C3D_Tex* white);
+static void alarmDraw(const World* w, const Event* e, const C3D_Mtx* view, int uLoc, C3D_Tex* white);
+
+static void monitorsDraw(const World* w, const Event* e, const C3D_Mtx* view, int uLoc, C3D_Tex* white, const float cam[3])
+{
+	static Room wall, small;
+	const char* name = roomName(w, e->room);
+	bool blink = osGetTime() % 1428 < 714, sl = !strcmp(name, "room2sl"), second = !strcmp(name, "checkpoint2");
+	float ra = (float)w->map.rooms[e->room].angle, o[3], c[3];
+	roomCentre(w, e->room, c);
+	if (distXZ(c, cam) > 12.0f || (sl && cam[1] < w->map.rooms[e->room].y + 1.5f)) return;
+	bool locked = checkpointLocked(w, e->room);
+	static const signed char frame[15] = { 0, -1, 2, 1, -2, -1, -1, 0, 4, 5, 3, 7, -1, 6, -1 };
+	static const uint8_t full[3] = { 255, 255, 255 };
+	for (int i = sl ? 0 : 2; i < (sl ? 15 : 4); i++) {
+		if (sl && i == 7) continue;
+		if (!eventsRoomObject(w, e->room, i, o)) continue;
+		float yaw = ra + (sl ? (i < 3 ? 105 : i < 12 ? 90 : 75) : i == 2 ? 180 : 0), out = 0.004f;
+		float at[3] = { o[0] + sinf(yaw * DEG2RAD) * out, o[1], o[2] + cosf(yaw * DEG2RAD) * out };
+		worldDrawModelEx(useModel(sl ? &small : &wall, sl ? "romfs:/models/monitor.scr" : "romfs:/models/monitor_cp.scr"), o[0], o[1], o[2], yaw, 0, 1, view, uLoc, white);
+		if (!sl) {
+			if (locked) fxPlane(fxTexture(blink ? "lock2" : second ? "lock1" : "lock3"), FX_ALPHA, at, 0, yaw, 0.2895f, 0.1955f, full, 1);
+		} else if (frame[i] >= 0) {
+			fxPlaneFrame(fxTexture("slscreen"), FX_ALPHA, at, yaw, 0.2606f, 0.176f, frame[i], 8);
+		} else {
+			fxPlaneFrame(fxTexture("slcheck"), FX_ALPHA, at, yaw, 0.2606f, 0.176f, frame[i] == -1 ? 3 : !leverOn(e->room, 0) ? 0 : blink ? 1 : 2, 4);
+		}
+	}
+	fxFlush(view, uLoc, true);
+}
+
+static void roomPropsDraw(const World* w, const C3D_Mtx* view, int uLoc, C3D_Tex* white, const float cam[3])
+{
+	static const struct {
+		const char *room, *path;
+		int model;
+	} props[] = {
+		{ "room2gw", "romfs:/models/room2gw_pipes.scr", 0 },
+		{ "room2gw_b", "romfs:/models/room2gw_pipes.scr", 0 },
+		{ "room3gw", "romfs:/models/room3gw_pipes.scr", 1 },
+		{ "room2tesla", "romfs:/models/tesla_caution.scr", 2 },
+		{ "room2tesla_lcz", "romfs:/models/tesla_caution.scr", 2 },
+		{ "room2tesla_hcz", "romfs:/models/tesla_caution.scr", 2 },
+	};
+	static Room model[3];
+	for (int r = 0; r < w->map.nrooms; r++) {
+		float o[3];
+		roomCentre(w, r, o);
+		o[1] = w->map.rooms[r].y;
+		if (dist3(o, cam) > 14) continue;
+		for (size_t i = 0; i < sizeof(props) / sizeof(props[0]); i++)
+			if (!strcmp(roomName(w, r), props[i].room))
+				worldDrawModelEx(useModel(&model[props[i].model], props[i].path), o[0], o[1], o[2], (float)w->map.rooms[r].angle, 0, 1, view, uLoc, white);
+	}
+}
 
 void eventsDraw(const World* w, const C3D_Mtx* view, int uLoc, C3D_Tex* white, const float cam[3])
 {
@@ -662,6 +808,7 @@ void eventsDraw(const World* w, const C3D_Mtx* view, int uLoc, C3D_Tex* white, c
 		worldDrawModelEx(useModel(&s_leverBase, "romfs:/models/leverbase.scr"), l->pos[0], l->pos[1], l->pos[2], l->baseYaw, 0, s, view, uLoc, white);
 		worldDrawModelEx(useModel(&s_leverHandle, "romfs:/models/leverhandle.scr"), l->pos[0], l->pos[1], l->pos[2], l->handleYaw, l->pitch, s, view, uLoc, white);
 	}
+	roomPropsDraw(w, view, uLoc, white, cam);
 	for (int i = 0; i < s_nevents; i++) {
 		const Event* e = &s_events[i];
 		if (e->removed) continue;
@@ -685,6 +832,31 @@ void eventsDraw(const World* w, const C3D_Mtx* view, int uLoc, C3D_Tex* white, c
 			worldDrawModelEx(useModel(&s_box012, "romfs:/models/012_box.scr"), o[0], y, o[2], ra, 0, 1, view, uLoc, white);
 			worldDrawModelEx(useModel(&s_comp012, "romfs:/models/012_comp.scr"), o[0], y, o[2], ra, 0, 1, view, uLoc, white);
 		}
+		if (!strcmp(name, "room1123"))
+			for (int k = 0; k < 6; k++) {
+				if (!eventsRoomObject(w, e->room, 8 + k, o) || dist3(o, cam) > 12.0f) continue;
+				if (k & 1) worldDrawModelEx(useModel(&s_door1123, "romfs:/models/860_door.scr"), o[0], o[1], o[2], ra + s_1123Doors[k / 2], 0, 1, view, uLoc, white);
+				else worldDrawModelEx(useModel(&s_frame1123, "romfs:/models/860_frame.scr"), o[0], o[1], o[2], ra + (k == 4 ? 0 : 90), 0, 1, view, uLoc, white);
+			}
+		if (!strcmp(name, "914"))
+			for (int k = 0; k < 2; k++) {
+				static Room model[2];
+				if (!eventsRoomObject(w, e->room, k, o) || dist3(o, cam) > 9) continue;
+				lightsTint(w, o);
+				worldDrawModelRot(useModel(&model[k], k ? "romfs:/models/914knob.scr" : "romfs:/models/914key.scr"), o, ra, 0, k ? s_914Knob : s_914Key, 1, view, uLoc, white);
+				roomSetTint(NULL);
+			}
+		if (!strcmp(name, "room2_2") && eventsRoomObject(w, e->room, 0, o) && dist3(o, cam) < 9) {
+			lightsTint(w, o);
+			worldDrawModelRot(useModel(&s_fan, "romfs:/models/fan.scr"), o, (float)w->map.rooms[e->room].angle, e->state4, 0, 1, view, uLoc, white);
+			roomSetTint(NULL);
+		}
+		if (!strcmp(name, "exit1") || !strcmp(name, "gatea")) gatesDraw(w, e, view, uLoc, white);
+		if (!strcmp(name, "start") && !strcmp(defName(e), "alarm")) {
+			roomCentre(w, e->room, o);
+			if (dist3(o, cam) < 14) alarmDraw(w, e, view, uLoc, white);
+		}
+		if (!strcmp(defName(e), "checkpoint") || !strcmp(defName(e), "room2sl")) monitorsDraw(w, e, view, uLoc, white, cam);
 		if (strcmp(name, "room079") == 0 && eventsRoomObject(w, e->room, 0, o) && dist3(o, cam) < 15.0f)
 			worldDrawModelEx(useModel(&s_pc079, "romfs:/models/079.scr"), o[0], o[1], o[2], ra + 180, 0, 1, view, uLoc, white);
 	}
@@ -727,6 +899,14 @@ const char* eventsDebugSpot(const World* w, int i, float pos[3], float* yaw)
 		{ "room3pit", -1, 0, 0, 0, 0, "room3pit (1048 / duck)", 2.0f },
 		{ "room2sl", -1, 7, 0, 0, 0, "room2sl (049)", 3.0f },
 	};
+	if (i >= 1000) {
+		if (i - 1000 >= s_nevents) return NULL;
+		const Event* e = &s_events[i - 1000];
+		roomCentre(w, e->room, pos);
+		pos[1] = w->map.rooms[e->room].y + 0.4f;
+		*yaw = 180 - (float)w->map.rooms[e->room].angle;
+		return defName(e);
+	}
 	int n = (int)(sizeof(spots) / sizeof(spots[0]));
 	for (int t = 0; t < n; t++) {
 		int s = (((i + t) % n) + n) % n;

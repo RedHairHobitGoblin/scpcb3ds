@@ -53,10 +53,8 @@ typedef struct {
 } CachedTex;
 static CachedTex s_cache[MAX_CACHED_TEX];
 
-static bool loadTexture(C3D_Tex* tex, const char* key, bool lightmap)
+bool textureLoad(C3D_Tex* tex, const char* path, bool repeat)
 {
-	char path[128];
-	snprintf(path, sizeof(path), "romfs:/tex/%s.t3d", key);
 	size_t size;
 	uint8_t* data = readFile(path, &size);
 	if (!data) return false;
@@ -72,15 +70,20 @@ static bool loadTexture(C3D_Tex* tex, const char* key, bool lightmap)
 			memcpy(tex->data, data + 12, bytes);
 			C3D_TexFlush(tex);
 			C3D_TexSetFilter(tex, GPU_LINEAR, GPU_LINEAR);
-			if (lightmap)
-				C3D_TexSetWrap(tex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
-			else
-				C3D_TexSetWrap(tex, GPU_REPEAT, GPU_REPEAT);
+			GPU_TEXTURE_WRAP_PARAM wrap = repeat ? GPU_REPEAT : GPU_CLAMP_TO_EDGE;
+			C3D_TexSetWrap(tex, wrap, wrap);
 			ok = true;
 		}
 	}
 	free(data);
 	return ok;
+}
+
+static bool loadTexture(C3D_Tex* tex, const char* key, bool lightmap)
+{
+	char path[128];
+	snprintf(path, sizeof(path), "romfs:/tex/%s.t3d", key);
+	return textureLoad(tex, path, !lightmap);
 }
 
 C3D_Tex* roomAcquireTexture(const char* key, bool lightmap)
@@ -226,6 +229,12 @@ bool roomLoad(Room* room, const char* path)
 	if (r.p + 4 <= r.end) {
 		uint32_t n = rdU32(&r);
 		if ((int)n <= room->ntri) room->nsightTri = n;
+		size_t bytes = (room->nsightTri + 7) / 8;
+		if (bytes && r.p + bytes <= r.end) {
+			uint8_t any = 0;
+			for (size_t i = 0; i < bytes; i++) any |= r.p[i];
+			if (any && (room->metal = malloc(bytes))) memcpy(room->metal, r.p, bytes);
+		}
 	}
 
 	free(data);
@@ -264,6 +273,7 @@ void roomFree(Room* room)
 	free(room->tex);
 	free(room->surf);
 	free(room->tris);
+	free(room->metal);
 	free(room->cellStart);
 	free(room->cellTris);
 	memset(room, 0, sizeof(*room));
@@ -273,10 +283,28 @@ static u32 s_fogColor = 0xFF000000;
 
 void roomSetFogColor(u8 r, u8 g, u8 b) { s_fogColor = 0xFF000000u | ((u32)b << 16) | ((u32)g << 8) | r; }
 
+void roomFogEnv(C3D_TexEnv* env)
+{
+	C3D_TexEnvSrc(env, C3D_RGB, GPU_PREVIOUS, GPU_CONSTANT, GPU_PRIMARY_COLOR);
+	C3D_TexEnvOpRgb(env, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_SRC_ALPHA);
+	C3D_TexEnvFunc(env, C3D_RGB, GPU_INTERPOLATE);
+	C3D_TexEnvColor(env, s_fogColor);
+}
+
 static C3D_Tex* surfTex(Room* room, int i, C3D_Tex* fallback)
 {
 	if (i >= 0 && i < room->ntex && room->tex[i]) return room->tex[i];
 	return fallback;
+}
+
+static u32 s_tint = 0xFFFFFFFF, s_ambient = 0xFF141414;
+
+void roomSetAmbient(int level) { s_ambient = 0xFF000000 | level * 0x010101; }
+
+void roomSetTint(const float rgb[3])
+{
+	s_tint = 0xFFFFFFFF;
+	if (rgb) s_tint = 0xFF000000 | (u32)(rgb[2] * 255) << 16 | (u32)(rgb[1] * 255) << 8 | (u32)(rgb[0] * 255);
 }
 
 void roomDraw(Room* room, C3D_Tex* white, bool alphaPass)
@@ -299,7 +327,7 @@ void roomDraw(Room* room, C3D_Tex* white, bool alphaPass)
 			C3D_TexBind(1, surfTex(room, s->lightmap, white));
 			C3D_TexEnvSrc(env[0], C3D_RGB, GPU_TEXTURE1, GPU_CONSTANT, 0);
 			C3D_TexEnvFunc(env[0], C3D_RGB, GPU_ADD);
-			C3D_TexEnvColor(env[0], 0xFF141414);
+			C3D_TexEnvColor(env[0], s_ambient);
 			C3D_TexEnvSrc(env[0], C3D_Alpha, GPU_TEXTURE0, 0, 0);
 			C3D_TexEnvFunc(env[0], C3D_Alpha, GPU_REPLACE);
 
@@ -318,12 +346,15 @@ void roomDraw(Room* room, C3D_Tex* white, bool alphaPass)
 			C3D_TexEnvSrc(env[0], C3D_Alpha, GPU_TEXTURE0, 0, 0);
 			C3D_TexEnvFunc(env[0], C3D_Alpha, GPU_REPLACE);
 			last = 1;
+			if (s_tint != 0xFFFFFFFF) {
+				C3D_TexEnvSrc(env[1], C3D_RGB, GPU_PREVIOUS, GPU_CONSTANT, 0);
+				C3D_TexEnvFunc(env[1], C3D_RGB, GPU_MODULATE);
+				C3D_TexEnvColor(env[1], s_tint);
+				last = 2;
+			}
 		}
 
-		C3D_TexEnvSrc(env[last], C3D_RGB, GPU_PREVIOUS, GPU_CONSTANT, GPU_PRIMARY_COLOR);
-		C3D_TexEnvOpRgb(env[last], GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_SRC_ALPHA);
-		C3D_TexEnvFunc(env[last], C3D_RGB, GPU_INTERPOLATE);
-		C3D_TexEnvColor(env[last], s_fogColor);
+		roomFogEnv(env[last]);
 
 		C3D_BufInfo* bi = C3D_GetBufInfo();
 		BufInfo_Init(bi);

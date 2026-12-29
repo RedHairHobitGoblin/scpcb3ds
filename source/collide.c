@@ -128,20 +128,26 @@ static float rayTri(V3 o, V3 d, V3 a, V3 b, V3 c)
 	return t >= 0 ? t : -1;
 }
 
-float roomRayDown(const Room* room, const float p[3], float maxDrop)
+float roomFloor(const Room* room, const float p[3], float maxDrop, bool* metal)
 {
 	int cx = (int)((p[0] - room->minX) / 0.5f), cz = (int)((p[2] - room->minZ) / 0.5f);
-	if (cx < 0 || cz < 0 || cx >= room->gridW || cz >= room->gridH) return -INFINITY;
+	if (p[0] < room->minX || p[2] < room->minZ || cx >= room->gridW || cz >= room->gridH) return -INFINITY;
 	V3 o = v3(p[0], p[1], p[2]), d = v3(0, -1, 0);
 	float best = -INFINITY;
-	int c = cz * room->gridW + cx;
+	int c = cz * room->gridW + cx, tri = -1;
 	for (uint32_t k = room->cellStart[c]; k < room->cellStart[c + 1]; k++) {
 		const float* t = room->tris + room->cellTris[k] * 9;
 		float hit = rayTri(o, d, v3(t[0], t[1], t[2]), v3(t[3], t[4], t[5]), v3(t[6], t[7], t[8]));
-		if (hit >= 0 && hit <= maxDrop && p[1] - hit > best) best = p[1] - hit;
+		if (hit >= 0 && hit <= maxDrop && p[1] - hit > best) {
+			best = p[1] - hit;
+			tri = room->cellTris[k];
+		}
 	}
+	if (metal) *metal = tri >= 0 && tri < room->nsightTri && room->metal && (room->metal[tri >> 3] >> (tri & 7) & 1);
 	return best;
 }
+
+float roomRayDown(const Room* room, const float p[3], float maxDrop) { return roomFloor(room, p, maxDrop, NULL); }
 
 bool roomSegmentBlocked(const Room* room, const float a[3], const float b[3])
 {

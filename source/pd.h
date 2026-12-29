@@ -22,3 +22,7 @@ void pdEnter(World* w, PdPlayer* p);
 
 const char* pdUpdate(World* w, PdPlayer* p, float dt);
 const char* pdMusic(void);
+float pdSway(void);
+bool pdInTrench(void);
+const char* pdFace(float blinkTimer);
+void pdDebugThrone(float pos[3]);

@@ -200,7 +200,7 @@ static const char* update1499(World* w, Npc* n, int i, EvPlayer* p, float dt)
 				snprintf(snd, sizeof(snd), "scp/1499/idle%d", 1 + rand() % 4);
 				n->chan = sfxPlay3D(snd, head, 20.0f, 1.0f);
 			}
-			if (i % 2 == 0 && dist < 10.0f && worldLineOfSight(w, head, p->eye)) {
+			if (!g_cheats.noTarget && i % 2 == 0 && dist < 10.0f && worldLineOfSight(w, head, p->eye)) {
 				n->state = 2;
 				n->state2 = 0;
 				if (dist < 5.0f) {
@@ -221,6 +221,7 @@ static const char* update1499(World* w, Npc* n, int i, EvPlayer* p, float dt)
 		else npcAnimate(n, 296, 320, 0.2f, true, dt);
 		break;
 	case 1:
+		if (g_cheats.noTarget) n->state = 0;
 		npcFace(n, p->pos, 20.0f / 70.0f * 10, dt);
 		n->currSpeed = curveValue(n->speed * (role == 1 ? 2.0f : 1.75f), n->currSpeed, 10, dt);
 		walkAnim1499(n, i, dt);
@@ -278,6 +279,8 @@ static const char* ev1499(World* w, Event* e, EvPlayer* p, float dt)
 	if (!in) {
 		if (e->state == 2) {
 			clear1499();
+			sfxStop(e->chan2);
+			e->chan2 = -1;
 			if (e->state3 < 70 * 30) e->state3 = 0;
 			e->state = 1;
 			w->fogNear = w->fogFar = 0;
@@ -376,6 +379,9 @@ static const char* ev1499(World* w, Event* e, EvPlayer* p, float dt)
 			e->state3 = 70 * 30;
 		}
 	}
+	float choir[3] = { rx + 205 * RSC, ry + 200 * RSC, rz - 2287 * RSC };
+	if (e->state3 < 70 * 30 && king) sfxLoop3D(&e->chan2, "music/havemercyonme(choir)", choir, 10.0f, 1.0f);
+	else sfxStop(e->chan2);
 	s_1499Music = e->state3 < 70 * 30 && king ? "music/havemercyonme(nochoir)" : chased ? "music/1499danger" : "music/1499";
 	return death;
 }

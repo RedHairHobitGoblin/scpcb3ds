@@ -109,10 +109,12 @@ static const char* evRoomGw(World* w, Event* e, EvPlayer* p, float dt)
 	return NULL;
 }
 
-static bool goodFor1162(const char* t)
+static bool goodFor1162(const ItemTemplate* it)
 {
+	const char* t = it->tempname;
+	if (!strcmp(t, "paper")) return (strstr(it->name, "note") || strstr(it->name, "log")) && !strstr(it->name, "leaflet");
 	static const char* ok[] = { "key1", "key2", "key3", "misc", "420", "cigarette", "vest", "finevest", "gasmask",
-	                            "radio", "18vradio", "clipboard", "eyedrops", "nvgoggles", "drawing", "paper" };
+	                            "radio", "18vradio", "clipboard", "eyedrops", "nvgoggles", "drawing" };
 	for (size_t i = 0; i < sizeof(ok) / sizeof(ok[0]); i++)
 		if (!strcmp(t, ok[i])) return true;
 	return false;
@@ -123,7 +125,7 @@ static int pick1162(const char* given)
 	for (int tries = 0; tries < 400; tries++) {
 		int t = rand() % g_items.ntpl;
 		const char* k = g_items.tpl[t].tempname;
-		if (!goodFor1162(k)) continue;
+		if (!goodFor1162(&g_items.tpl[t])) continue;
 		bool want;
 		if (!strcmp(given, "key")) want = (!strcmp(k, "key1") || !strcmp(k, "key2")) && rand() % 2;
 		else if (!strcmp(given, "paper") || !strcmp(given, "oldpaper")) want = !strcmp(k, "paper") && rand() % 12 == 0;
@@ -138,12 +140,23 @@ static int pick1162(const char* given)
 	return -1;
 }
 
+static bool itemExists(int tpl)
+{
+	for (int i = 0; i < g_items.nitems; i++)
+		if (g_items.items[i].active && g_items.items[i].tpl == tpl) return true;
+	for (int s = 0; s < INV_SLOTS; s++)
+		if (g_items.inv[s] == tpl) return true;
+	return false;
+}
+
 static const char* evRoom1162(World* w, Event* e, EvPlayer* p, float dt)
 {
 	(void)dt;
-	float o0[3];
+	enum { NOTHING, TRADE, WOUND, GIFT, GIFT_WOUND };
+	static const char* gifts[5][2] = { { "Lost Key", "key" }, { "Disciplinary Hearing DH-S-4137-17092", "oldpaper" }, { "Coin", "coin" },
+		                               { "Movie Ticket", "ticket" }, { "Old Badge", "badge" } };
+	float o0[3], l[3] = { 976 * RSC, 128 * RSC, 640 * RSC }, out[3];
 	if (!inRoom(w, e, p) || !eventsRoomObject(w, e->room, 0, o0)) return NULL;
-	float l[3] = { 976 * RSC, 128 * RSC, 640 * RSC }, out[3];
 	worldRoomToWorld(w, e->room, l, out);
 	for (int i = 0; i < g_items.nitems; i++)
 		if (g_items.items[i].active && dist3(g_items.items[i].pos, o0) < 0.75f) return NULL;
@@ -151,35 +164,52 @@ static const char* evRoom1162(World* w, Event* e, EvPlayer* p, float dt)
 	if (e->pressed != 1) return NULL;
 	e->pressed = 0;
 
-	int slot = rand() % INV_SLOTS;
+	int first = rand() % INV_SLOTS, slot = first, gift = 0, mode = g_items.inv[slot] >= 0 ? TRADE : NOTHING;
+	for (int i = 0; i < INV_SLOTS && mode != TRADE; i++) {
+		int s = (first + i) % INV_SLOTS;
+		bool empty = g_items.inv[s] < 0;
+		if (!empty) slot = s;
+		if (rand() % 8 == 0) {
+			gift = rand() % 5;
+			if (itemExists(itemsFindTemplate(gifts[gift][0], gifts[gift][1]))) mode = empty ? WOUND : TRADE;
+			else mode = empty ? GIFT_WOUND : GIFT;
+			if (mode == GIFT) break;
+		} else {
+			mode = empty ? WOUND : TRADE;
+		}
+	}
+
 	char snd[48];
-	if (g_items.inv[slot] >= 0) {
+	int t = -1;
+	if (mode == TRADE) {
 		char given[20];
 		snprintf(given, sizeof(given), "%s", g_items.tpl[g_items.inv[slot]].tempname);
-		int t = pick1162(given);
-		if (t < 0) return NULL;
-		if (g_items.selected == slot) g_items.selected = -1;
-		g_items.inv[slot] = -1;
-		g_items.invNote[slot][0] = 0;
-		itemsSpawnAt(g_items.tpl[t].name, g_items.tpl[t].tempname, out);
+		t = pick1162(given);
+	} else if (mode == GIFT || mode == GIFT_WOUND) {
+		t = itemsFindTemplate(gifts[gift][0], gifts[gift][1]);
+	}
+	for (int tries = 0; mode == WOUND && tries < 400 && t < 0; tries++) {
+		int k = rand() % g_items.ntpl;
+		if (goodFor1162(&g_items.tpl[k])) t = k;
+	}
+	if (t < 0) return NULL;
+	achvGive(ACHV_1162);
+	itemsSpawnAt(g_items.tpl[t].name, g_items.tpl[t].tempname, out);
+	if (mode == TRADE || mode == GIFT) {
+		itemsClearSlot(slot);
 		snprintf(snd, sizeof(snd), "scp/1162/exchange%d", rand() % 5);
 		sfxPlay(snd, 1.0f);
 		return NULL;
 	}
-
 	*p->injuries += 5.0f;
-	int t = -1;
-	for (int tries = 0; tries < 400 && t < 0; tries++) {
-		int k = rand() % g_items.ntpl;
-		if (goodFor1162(g_items.tpl[k].tempname)) t = k;
-	}
-	if (t >= 0) itemsSpawnAt(g_items.tpl[t].name, g_items.tpl[t].tempname, out);
+	fxFloorDecal(w, DECAL_BLOOD_POOL, p->pos, 0.75f);
 	snprintf(snd, sizeof(snd), "scp/1162/bodyhorrorexchange%d", 1 + rand() % 4);
 	sfxPlay(snd, 1.0f);
-	s_lightBlink = 1.0f;
+	g_body.lightFlash = 5;
 	if (*p->injuries > 15)
 		return "A dead Class D subject was discovered within the containment chamber of SCP-1162. An autopsy revealed "
 		       "that his right lung was missing, which suggests interaction with SCP-1162.";
-	hudMessage("You feel a sudden overwhelming pain in your chest.", 5);
+	hudMessage(mode == WOUND ? "You feel a sudden overwhelming pain in your chest."
+	                         : "You notice something moving in your pockets and a sudden pain in your chest.", 5);
 	return NULL;
 }

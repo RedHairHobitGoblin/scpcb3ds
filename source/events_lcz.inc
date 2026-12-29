@@ -10,6 +10,8 @@ bool eventsTakePocketDimension(void)
 
 float eventsLightBlink(void) { return s_lightBlink; }
 
+void eventsBlinkLights(float amount) { s_lightBlink = amount; }
+
 #define RSC (8.0f / 2048.0f)
 
 static int spawnBody(World* w, NpcType type, const float pos[3], float yaw, float frame)
@@ -67,6 +69,7 @@ static const char* ev106victim(World* w, Event* e, EvPlayer* p, float dt)
 		float spawn[3] = { c[0], 900 * RSC, c[2] };
 		e->npc[0] = npcSpawn(NPC_CLASSD, spawn, frand(0, 360));
 		n = npcGet(e->npc[0]);
+		npcSetLook(n, LOOK_106VICTIM);
 		if (!n) {
 			e->removed = true;
 			return NULL;
@@ -277,7 +280,7 @@ static const char* evRoom2elevator2(World* w, Event* e, EvPlayer* p, float dt)
 	float d = roomDist(w, e, p);
 	if (d >= 8.0f || d <= 0) return NULL;
 	float o[3];
-	if (eventsRoomObject(w, e->room, 0, o)) spawnBody(w, NPC_CLASSD, o, (float)w->map.rooms[e->room].angle - 80, 19);
+	if (eventsRoomObject(w, e->room, 0, o)) npcSetLook(npcGet(spawnBody(w, NPC_CLASSD, o, (float)w->map.rooms[e->room].angle - 80, 19)), LOOK_GONZALES);
 	e->removed = true;
 	return NULL;
 }
@@ -291,7 +294,7 @@ static const char* evRoom4tunnels(World* w, Event* e, EvPlayer* p, float dt)
 	roomCentre(w, e->room, c);
 	c[0] += 1.0f;
 	c[2] -= 1.0f;
-	spawnBody(w, NPC_CLASSD, c, (float)(w->map.rooms[e->room].angle - irand(20, 60)), 19);
+	npcSetLook(npcGet(spawnBody(w, NPC_CLASSD, c, (float)(w->map.rooms[e->room].angle - irand(20, 60)), 19)), LOOK_BODY1);
 	e->removed = true;
 	return NULL;
 }
@@ -393,6 +396,18 @@ static const char* evTunnel2smoke(World* w, Event* e, EvPlayer* p, float dt)
 		float c[3];
 		roomCentre(w, e->room, c);
 		playAt("room/tunnelburst", c, 10.0f);
+		for (int i = 0; i < 2; i++) {
+			float l[3] = { 0, 544 * RSC, (i ? 512 : -512) * RSC }, at[3];
+			worldRoomToWorld(w, e->room, l, at);
+			fxGas(at, GAS_TUNNEL);
+			at[1] = c[1] + 448 * RSC;
+			for (int z = 0; z < 11; z++) {
+				Particle* q = fxParticle(at, PART_SMOKE, 0.05f, -0.2f, 200);
+				q->speed = 0.06f;
+				q->sizeChange = 0.008f;
+				fxAim(q, frand(0, 360), frand(0, 360));
+			}
+		}
 		e->removed = true;
 	}
 	return NULL;
@@ -509,6 +524,7 @@ static const char* evLockroom096(World* w, Event* e, EvPlayer* p, float dt)
 			npcSnapToFloor(w, n);
 		}
 	}
+	achvGive(ACHV_096);
 	e->removed = true;
 	return NULL;
 }

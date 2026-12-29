@@ -209,6 +209,13 @@ static void tunnelsGenerate(World* w, int room)
 #undef G
 }
 
+static float cabTurn(const World* w, int d1, int d2, const float cab1[3], const float cab2[3])
+{
+	if (d1 < 0 || d2 < 0) return 0;
+	const Door *a = &w->doors[d1], *b = &w->doors[d2];
+	return (atan2f(b->x - cab2[0], b->z - cab2[2]) - atan2f(a->x - cab1[0], a->z - cab1[2])) / DEG2RAD;
+}
+
 static const char* evRoom2tunnel(World* w, Event* e, EvPlayer* p, float dt)
 {
 	if (s_mtArea < 0 || s_mtArea >= w->nareas || w->areas[s_mtArea].room != e->room) return NULL;
@@ -221,8 +228,10 @@ static const char* evRoom2tunnel(World* w, Event* e, EvPlayer* p, float dt)
 	}
 	float o2[3], o4[3];
 	if (eventsRoomObject(w, e->room, 2, o2) && eventsRoomObject(w, e->room, 4, o4)) {
-		elevator(w, e, worldRoomDoor(w, e->room, 0), worldRoomDoor(w, e->room, 1), o2, s_mtCab[0], &e->state2, p, dt);
-		elevator(w, e, worldRoomDoor(w, e->room, 2), worldRoomDoor(w, e->room, 3), o4, s_mtCab[1], &e->state3, p, dt);
+		int d[4];
+		for (int i = 0; i < 4; i++) d[i] = worldRoomDoor(w, e->room, i);
+		elevatorTurn(w, e, d[0], d[1], o2, s_mtCab[0], cabTurn(w, d[0], d[1], o2, s_mtCab[0]), &e->state2, p, dt);
+		elevatorTurn(w, e, d[2], d[3], o4, s_mtCab[1], cabTurn(w, d[2], d[3], o4, s_mtCab[1]), &e->state3, p, dt);
 	}
 	if (worldAreaAt(w, p->pos) == s_mtArea || roomDist(w, e, p) < 12.0f) mtUseModels();
 	if (!worldInTunnels(w, p->pos)) return NULL;

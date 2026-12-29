@@ -22,9 +22,7 @@ static const char* evRoom2cafeteria(World* w, Event* e, EvPlayer* p, float dt)
 	if (e->state2 < 2 && sel >= 0 && g_items.inv[sel] >= 0) {
 		const char* t = g_items.tpl[g_items.inv[sel]].tempname;
 		if (!strcmp(t, "25ct") || !strcmp(t, "coin")) {
-			g_items.inv[sel] = -1;
-			g_items.invNote[sel][0] = 0;
-			g_items.selected = -1;
+			itemsClearSlot(sel);
 			e->state2 += 1;
 			sfxPlay("scp/294/coin_drop", 1.0f);
 			inserted = true;
@@ -43,6 +41,11 @@ static const char* evRoom2cafeteria(World* w, Event* e, EvPlayer* p, float dt)
 	char input[16] = { 0 };
 	swkbdInit(&kb, SWKBD_TYPE_QWERTY, 2, 15);
 	swkbdSetHintText(&kb, "SCP-294: type a drink");
+#ifdef DEBUG_TOOLS
+	extern char g_testDrink[16];
+	if (g_testDrink[0]) strcpy(input, g_testDrink);
+	else
+#endif
 	if (swkbdInputText(&kb, input, sizeof(input)) != SWKBD_BUTTON_CONFIRM || !input[0]) return NULL;
 	int d = scp294Find(input);
 	if (d < 0) {
@@ -65,6 +68,8 @@ static const char* evRoom2cafeteria(World* w, Event* e, EvPlayer* p, float dt)
 	}
 	e->chan = sfxPlay(name, 1.0f);
 	e->state2 = 0;
+	achvGive(ACHV_294);
+	hudMessage("DISPENSING...", 4);
 
 	char drink[24];
 	const char* t = input;
@@ -74,11 +79,13 @@ static const char* evRoom2cafeteria(World* w, Event* e, EvPlayer* p, float dt)
 	int n = 0;
 	for (; *t && n < 23; t++) drink[n++] = (char)tolower((unsigned char)*t);
 	drink[n] = 0;
+	o1[1] -= 0.05f;
 	int it = itemsSpawnAt("cup", "cup", o1);
 	if (it >= 0) snprintf(g_items.items[it].note, sizeof(g_items.items[it].note), "%s", drink);
 	if (!strcasecmp(scp294Get(d, "explosion"), "true")) {
 		const char* why = scp294Get(d, "deathmessage");
-		return why[0] ? why : "Subject D-9341 was killed in an explosion at SCP-294.";
+		g_body.explosionTimer = 135;
+		bodyDeathMessage(why[0] ? why : "Subject D-9341 was killed in an explosion at SCP-294.");
 	}
 	return NULL;
 }
@@ -99,6 +106,8 @@ static const char* evRoom2closets(World* w, Event* e, EvPlayer* p, float dt)
 		a = npcGet(e->npc[0]);
 		b = npcGet(e->npc[1]);
 		if (!a || !b) return NULL;
+		npcSetLook(a, LOOK_JANITOR);
+		npcSetLook(b, LOOK_SCIENTIST);
 		a->scripted = b->scripted = true;
 		npcSnapToFloor(w, a);
 		npcSnapToFloor(w, b);
@@ -177,6 +186,7 @@ static const char* evEndroom106(World* w, Event* e, EvPlayer* p, float dt)
 			e->npc[0] = npcSpawn(NPC_CLASSD, dp, yawTo(dp, c));
 			j = npcGet(e->npc[0]);
 			if (j) {
+				npcSetLook(j, LOOK_JANITOR);
 				j->scripted = true;
 				float yr = j->yaw * DEG2RAD;
 				j->pos[0] -= sinf(yr) * 0.5f;
@@ -258,9 +268,34 @@ static const char* evEndroom106(World* w, Event* e, EvPlayer* p, float dt)
 	return NULL;
 }
 
+static void release939(World* w, Event* e, bool loose)
+{
+	static const int home[3] = { 4, 9, 13 };
+	for (int i = 0; i < MAX_NPCS; i++) {
+		Npc* n = npcGet(i);
+		if (!n || n->type != NPC_939 || n->target < 0 || n->target > 2) continue;
+		if (!loose) {
+			n->state = 66;
+			continue;
+		}
+		if (e->state == 0) {
+			eventsRoomObject(w, e->room, home[n->target], n->pos);
+			npcSnapToFloor(w, n);
+			n->state = 2;
+			n->state2 = home[n->target] + 1;
+			n->timer = home[n->target] + 3;
+			n->frame = 644;
+		}
+		eventsRoomObject(w, e->room, (int)n->state2, n->dest);
+	}
+	e->state = loose;
+}
+
 static const char* evRoom3storage(World* w, Event* e, EvPlayer* p, float dt)
 {
-	if (!inRoom(w, e, p)) return NULL;
+	bool in = inRoom(w, e, p);
+	release939(w, e, in && p->pos[1] - w->map.rooms[e->room].y < -4600 * RSC);
+	if (!in) return NULL;
 	float o[4][3];
 	for (int i = 0; i < 4; i++)
 		if (!eventsRoomObject(w, e->room, i, o[i])) return NULL;
@@ -268,6 +303,7 @@ static const char* evRoom3storage(World* w, Event* e, EvPlayer* p, float dt)
 	elevator(w, e, worldRoomDoor(w, e->room, 2), worldRoomDoor(w, e->room, 3), o[2], o[3], &e->state3, p, dt);
 	float ry = w->map.rooms[e->room].y;
 	if (p->pos[1] - ry >= -4600 * RSC) return NULL;
+	achvGive(ACHV_939);
 	int d4 = worldRoomDoor(w, e->room, 4);
 	if (d4 >= 0) {
 		Door* door = &w->doors[d4];

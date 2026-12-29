@@ -423,7 +423,7 @@ static float s_forestFogX = 1.0f;
 
 static const char* s_1499Music;
 
-const char* eventsMusicOverride(void)
+static const char* forestMusic(void)
 {
 	if (s_1499Music) return s_1499Music;
 	if (!s_inForest) return NULL;
